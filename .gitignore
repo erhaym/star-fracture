@@ -1,5 +1,6 @@
 *.md
 !/README.md
+!/docs/stellar.md
 
 # Local tooling and credentials
 /.agents/
@@ -9,6 +10,5 @@
 .env.*
 
 # Build products
-/star-fracture
-/star-fracture.exe
+/build/
 *.o

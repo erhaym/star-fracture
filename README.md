@@ -1,10 +1,15 @@
 # Star Fracture
 
-![Star Fracture gameplay preview](preview.png)
+![Star Fracture gameplay preview](assets/preview.png)
 
 Star Fracture is written in C. Its software renderer draws the 3D scene, and SDL2 handles the window, input, and audio.
 
 Vibe-coded using GPT-6.2-Sol.
+
+## Versions
+
+- **Star Fracture** is the original spaceflight sandbox, with procedural planets, derelict ships, and enemy encounters.
+- **Stellar** adds a two-way black hole with a 3D transit sequence. On the other side, a red sky holds more galaxies, unusual planets, and UFOs. [Stellar guide](docs/stellar.md)
 
 ## Build and run
 
@@ -12,10 +17,12 @@ You need a C11 compiler, Make, pkg-config, and the SDL2 development libraries.
 
 ```sh
 make
-./star-fracture
+./build/star-fracture
 ```
 
-Keep `radio.wav` alongside the executable to hear the cockpit radio.
+The build puts both games and the cockpit radio asset in `build/`. To build just Star Fracture, use `make star-fracture`. For the portal variant, see [Stellar](docs/stellar.md).
+
+Game sources are in `src/`, and shared assets are in `assets/`.
 
 ## Controls
 
@@ -34,5 +41,5 @@ Keep `radio.wav` alongside the executable to hear the cockpit radio.
 ## Headless test
 
 ```sh
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./star-fracture --smoke-test
+make test
 ```
