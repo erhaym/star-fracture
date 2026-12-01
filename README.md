@@ -2,8 +2,6 @@
 
 ![Star Fracture gameplay preview](preview.png)
 
-Fly a spacefaring F-16 through a procedurally generated universe. Skim cloud-covered worlds, explore drifting wrecks, and listen to a cockpit radio with very little of value to say.
-
 Star Fracture is written in C. Its software renderer draws the 3D scene, and SDL2 handles the window, input, and audio.
 
 Vibe-coded using GPT-6.2-Sol.
