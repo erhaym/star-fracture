@@ -27,6 +27,8 @@ static const float reload_seconds = 1.1f;
 typedef struct { Vec pos, velocity; float age; int state; } Missile;
 enum { ENEMY_SLOTS = 4 };
 typedef struct { Vec pos, velocity; float remaining, phase; } Enemy;
+enum { ASTRONAUT_SLOTS = 4 };
+typedef struct { Vec pos, velocity; float remaining, spin; } Astronaut;
 typedef struct {
     Vec pos;
     float yaw, pitch, speed, bank;
@@ -41,6 +43,9 @@ typedef struct {
     unsigned shutdowns;
     uint32_t encounter_seed;
     float encounter_timer;
+    Astronaut astronauts[ASTRONAUT_SLOTS];
+    unsigned rescued;
+    float rescue_timer;
     float transit;
 } Ship;
 
@@ -345,7 +350,7 @@ typedef struct {
     SDL_AudioDeviceID device;
     uint64_t samples;
     float engine_phase, engine_level;
-    int impact, restart, missile_launch, missile_hit;
+    int impact, restart, missile_launch, missile_hit, rescue;
     uint32_t noise;
     Radio radio;
 } Audio;
@@ -465,6 +470,11 @@ static void synthesize(Audio *audio, float out[AUDIO_BLOCK], float thrust)
         if (audio->missile_launch > 0) {
             float left = (float)audio->missile_launch--/(AUDIO_RATE/7);
             effects += 0.23f*left*left*(noise*0.52f+sinf(pi*(7+14*left)*left)*0.48f);
+        }
+        if (audio->rescue > 0) {
+            float age = 1-(float)audio->rescue--/(AUDIO_RATE/4);
+            float note = age < 0.46f ? 3.2f*age : 3.2f*0.46f+4.3f*(age-0.46f);
+            effects += 0.11f*sinf(2*pi*note*36)*clamp(age*24,0,1)*(1-age);
         }
         if (audio->missile_hit > 0) {
             float left = (float)audio->missile_hit--/(AUDIO_RATE/4);
@@ -1941,6 +1951,54 @@ static void advance_enemies(Ship *ship, float dt, float time)
     ship->enemies[available] = (Enemy){spawn,velocity,11,encounter_random(ship)*2*pi};
 }
 
+static bool clear_rescue_space(Vec position, float time, float clearance)
+{
+    for (size_t i = 0; i < body_count; i++)
+        if (body_distance(&bodies[i],position,time) < clearance) return false;
+    Vec portal;
+    return !portal_position(&portal) ||
+           length(sub(portal,position)) > portal_radius+clearance;
+}
+
+static bool advance_astronauts(Ship *ship, float dt, float time)
+{
+    if (ship->dead || ship->transit > 0) return false;
+    bool rescued = false;
+    int available = -1;
+    for (int i = 0; i < ASTRONAUT_SLOTS; i++) {
+        Astronaut *astronaut = &ship->astronauts[i];
+        astronaut->remaining -= dt;
+        if (astronaut->remaining > 0) {
+            astronaut->pos = add(astronaut->pos,mul(astronaut->velocity,dt));
+            float distance = length(sub(astronaut->pos,ship->pos));
+            bool reachable = distance <= 1200 && clear_rescue_space(astronaut->pos,time,3);
+            if (reachable && distance <= 22) {
+                ship->rescued++;
+                rescued = true;
+                astronaut->remaining = 0;
+            } else if (!reachable) {
+                astronaut->remaining = 0;
+            }
+        }
+        if (astronaut->remaining <= 0) available = i;
+    }
+    ship->rescue_timer -= dt;
+    if (available < 0 || ship->rescue_timer > 0) return rescued;
+    Camera pose = orientation(ship);
+    float distance = 160+encounter_random(ship)*145;
+    float side = (encounter_random(ship)-0.5f)*115;
+    float height = (encounter_random(ship)-0.5f)*60;
+    Vec position = add(ship->pos,add(mul(pose.forward,distance),
+                       add(mul(pose.right,side),mul(pose.up,height))));
+    ship->rescue_timer = 2.8f+encounter_random(ship)*3.1f;
+    if (clear_rescue_space(position,time,36)) {
+        Vec drift = mul(pose.right,(encounter_random(ship)-0.5f)*5);
+        ship->astronauts[available] = (Astronaut){position,drift,19,
+                                                 encounter_random(ship)*2*pi};
+    } else ship->rescue_timer = 0.7f;
+    return rescued;
+}
+
 static bool advance_missiles(Ship *ship, float dt, float time, Vec aim)
 {
     ship->fire_cooldown = fmaxf(0,ship->fire_cooldown-dt);
@@ -2015,7 +2073,9 @@ static void advance_transit(Ship *ship, float dt, float time)
         update_bodies(time);
         memset(ship->missiles,0,sizeof ship->missiles);
         memset(ship->enemies,0,sizeof ship->enemies);
+        memset(ship->astronauts,0,sizeof ship->astronauts);
         ship->encounter_timer = 4;
+        ship->rescue_timer = 2;
         ship->speed = fmaxf(72,ship->speed);
     }
     if (ship->transit >= transit_duration) ship->transit = 0;
@@ -2052,6 +2112,9 @@ static void fly(Ship *ship, float steer, float climb, int throttle, bool boost,
         for (int i = 0; i < ENEMY_SLOTS; i++)
             if (ship->enemies[i].remaining > 0)
                 ship->enemies[i].pos = add(ship->enemies[i].pos,shift);
+        for (int i = 0; i < ASTRONAUT_SLOTS; i++)
+            if (ship->astronauts[i].remaining > 0)
+                ship->astronauts[i].pos = add(ship->astronauts[i].pos,shift);
     }
     update_bodies(time);
     Vec portal;
@@ -2170,6 +2233,111 @@ static void draw_enemies(Camera cam, const Ship *ship, float time)
     }
 }
 
+static Vec suit_vertex(Vec center, Vec radii, float latitude, float longitude)
+{
+    float ring = sinf(latitude);
+    return add(center,(Vec){radii.x*ring*cosf(longitude),radii.y*cosf(latitude),
+                            radii.z*ring*sinf(longitude)});
+}
+
+static void suit_shape(Camera cam, Camera pose, Vec center, Vec radii, uint32_t color,
+                       bool helmet)
+{
+    int rings = helmet ? 8 : 5, sides = helmet ? 16 : 10;
+    for (int row = 0; row < rings; row++) {
+        float p = row*pi/rings, q = (row+1)*pi/rings;
+        for (int col = 0; col < sides; col++) {
+            float a = col*2*pi/sides, b = (col+1)*2*pi/sides;
+            uint32_t surface = color;
+            if (helmet && row >= 2 && row <= 5 && col >= 1 && col <= 6) {
+                float reflect = 0.21f+0.69f*sinf((col+0.5f)*pi/8)*(1-(row-2)*0.20f);
+                surface = mix_color(0x334555,0xb0a170,reflect);
+            }
+            aircraft_quad(cam,pose,suit_vertex(center,radii,p,a),suit_vertex(center,radii,p,b),
+                          suit_vertex(center,radii,q,b),suit_vertex(center,radii,q,a),surface);
+        }
+    }
+}
+
+static void suit_limb(Camera cam, Camera pose, Vec start, Vec end, float width, uint32_t color)
+{
+    Vec delta = sub(end,start);
+    Vec axis = unit(delta);
+    Vec across = unit(cross(axis,(Vec){0,0,1}));
+    Vec normal = cross(across,axis);
+    Camera limb = {model_point(pose,mul(add(start,end),0.5f)),
+        sub(model_point(pose,across),pose.eye),sub(model_point(pose,axis),pose.eye),
+        sub(model_point(pose,normal),pose.eye)};
+    suit_shape(cam,limb,(Vec){0,0,0},
+               (Vec){width,length(delta)*0.60f,width*0.88f},color,false);
+}
+
+static void draw_suit(Camera cam, Camera pose, float spin)
+{
+    const uint32_t fabric = 0xdcd8c9, rubber = 0x798486, stripe = 0xb5704f;
+    suit_shape(cam,pose,(Vec){0,0.34f,0},(Vec){0.90f,1.05f,0.59f},fabric,false);
+    suit_shape(cam,pose,(Vec){0,-0.65f,0},(Vec){0.70f,0.48f,0.51f},0xbfc3bc,false);
+    suit_shape(cam,pose,(Vec){0,1.23f,0.02f},(Vec){0.63f,0.24f,0.59f},0x9ca6a4,false);
+    suit_shape(cam,pose,(Vec){0,1.77f,0.09f},(Vec){0.66f,0.63f,0.65f},0xe5e2d4,true);
+    wreck_box(cam,pose,(Vec){0,0.40f,-0.71f},(Vec){0.68f,0.80f,0.30f},0x949c9a);
+    wreck_box(cam,pose,(Vec){0,0.25f,0.56f},(Vec){0.31f,0.32f,0.08f},0x878e90);
+    aircraft_emissive(cam,pose,(Vec){-0.18f,0.46f,0.646f},(Vec){0.13f,0.46f,0.646f},
+        (Vec){0.13f,0.36f,0.646f},(Vec){-0.18f,0.36f,0.646f},0xff74cbb9);
+    for (int side = -1; side <= 1; side += 2) {
+        float drift = 0.15f*sinf(spin*1.22f+side);
+        Vec shoulder = {0.72f*side,0.86f,0};
+        Vec elbow = {(1.22f+drift)*side,0.17f,0.10f};
+        Vec wrist = {(1.43f+drift)*side,-0.29f,0.54f+side*0.13f};
+        Vec hip = {0.39f*side,-0.65f,0};
+        Vec knee = {(0.57f+drift)*side,-1.47f,0.22f};
+        Vec ankle = {(0.66f+drift)*side,-2.27f,-0.02f+side*0.19f};
+        suit_limb(cam,pose,shoulder,elbow,0.30f,fabric);
+        suit_limb(cam,pose,elbow,wrist,0.25f,fabric);
+        suit_shape(cam,pose,elbow,(Vec){0.25f,0.19f,0.23f},rubber,false);
+        suit_shape(cam,pose,wrist,(Vec){0.22f,0.23f,0.23f},0xc5c9c1,false);
+        suit_limb(cam,pose,hip,knee,0.36f,fabric);
+        suit_limb(cam,pose,knee,ankle,0.28f,fabric);
+        suit_shape(cam,pose,knee,(Vec){0.28f,0.20f,0.25f},rubber,false);
+        suit_shape(cam,pose,add(ankle,(Vec){0,-0.10f,0.18f}),
+                   (Vec){0.31f,0.29f,0.46f},0x828e8e,false);
+        Vec cuff = add(elbow,mul(sub(wrist,elbow),0.72f));
+        suit_shape(cam,pose,cuff,(Vec){0.245f,0.11f,0.23f},stripe,false);
+        suit_shape(cam,pose,(Vec){side*0.73f,0.48f,-0.84f},
+                   (Vec){0.18f,0.54f,0.23f},0x61777d,false);
+    }
+}
+
+static void draw_astronauts(Camera cam, const Ship *ship, float time)
+{
+    for (int i = 0; i < ASTRONAUT_SLOTS; i++) {
+        const Astronaut *astronaut = &ship->astronauts[i];
+        if (astronaut->remaining <= 0) continue;
+        Vec view = camera_point(cam,astronaut->pos);
+        if (!world_visible(view,6)) continue;
+        float spin = time*0.68f+astronaut->spin;
+        float tumble = 0.44f*sinf(spin*0.71f);
+        Vec forward = {sinf(spin),0,cosf(spin)};
+        Vec right = {cosf(spin)*cosf(tumble),sinf(tumble),-sinf(spin)*cosf(tumble)};
+        const float model_scale = 1.65f;
+        Camera pose = {astronaut->pos,mul(right,model_scale),
+                       mul(cross(forward,right),model_scale),mul(forward,model_scale)};
+        draw_suit(cam,pose,spin);
+        if (view.z < 24 || view.z > 700) continue;
+        Screen mark = project(view);
+        int x = (int)mark.x, y = (int)mark.y;
+        int pad = (int)clamp(7+focal*4.8f/view.z,8,34);
+        if (x-pad < 0 || x+pad >= WIDTH || y-pad < 0 || y+pad >= HEIGHT ||
+            depth[y*WIDTH+x] > 1/(view.z-5)) continue;
+        uint32_t color = shade(0x71e3d3,0.83f+0.15f*sinf(time*4+astronaut->spin));
+        for (int d = 0; d < 4; d++) {
+            rect(x-d,y-pad+d,1,1,color);
+            rect(x+d,y-pad+d,1,1,color);
+            rect(x-d,y+pad-d,1,1,color);
+            rect(x+d,y+pad-d,1,1,color);
+        }
+    }
+}
+
 static void draw_missiles(Camera cam, const Ship *ship)
 {
     for (int i = 0; i < MISSILE_SLOTS; i++) {
@@ -2266,7 +2434,7 @@ static void center_text(int y, int scale, const char *message, uint32_t color)
 static void instrument_text(int x, int y, int scale, const char *message, uint32_t color)
 {
     static const unsigned char glyphs[128][5] = {
-        ['B']={14,9,14,9,14}, ['D']={14,9,9,9,14},
+        ['B']={14,9,14,9,14}, ['C']={7,8,8,8,7}, ['D']={14,9,9,9,14},
         ['E']={15,8,14,8,15}, ['G']={7,8,11,9,7}, ['H']={9,9,15,9,9},
         ['I']={7,2,2,2,7}, ['L']={8,8,8,8,15}, ['M']={9,15,15,9,9},
         ['N']={9,13,11,9,9},
@@ -2393,11 +2561,14 @@ static void draw_flight_hud(const Ship *ship, float flame)
 {
     const uint32_t dim = 0xff789ca5, readout = 0xffc1e6e9, warm = 0xffffcc83;
     const int panel_x = 11, panel_y = HEIGHT-72;
-    hud_frame(panel_x,panel_y-10,124,71);
+    hud_frame(panel_x,panel_y-19,124,80);
     char score[16];
     snprintf(score,sizeof score,"%03u",ship->shutdowns);
     instrument_text(panel_x+6,panel_y-5,1,"SHUTDOWNS",dim);
     instrument_text(panel_x+61,panel_y-5,1,score,readout);
+    snprintf(score,sizeof score,"%03u",ship->rescued);
+    instrument_text(panel_x+6,panel_y-14,1,"RESCUED",dim);
+    instrument_text(panel_x+61,panel_y-14,1,score,readout);
     instrument_text(panel_x+6,panel_y+9,1,"SPD",dim);
     char speed[8], attitude[32], heading[12];
     snprintf(speed,sizeof speed,"%+04d",(int)lroundf(ship->speed));
@@ -2706,6 +2877,7 @@ static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
     draw_world(cam,ship->pos,time);
     draw_portal(cam,time);
     draw_enemies(cam,ship,time);
+    draw_astronauts(cam,ship,time);
     draw_missiles(cam,ship);
     if (ship->dead) {
         draw_explosion(cam,ship->pos,ship->crash_time);
@@ -2762,6 +2934,14 @@ static void update_title(SDL_Window *window, const Ship *ship, const Audio *audi
 
 static bool smoke_test(const Audio *audio)
 {
+    Ship rescue = {.encounter_seed = 51};
+    if (advance_astronauts(&rescue,0.02f,0) ||
+        rescue.astronauts[ASTRONAUT_SLOTS-1].remaining <= 0 ||
+        rescue.rescue_timer > 5.9f) return false;
+    rescue.pos = sub(rescue.astronauts[ASTRONAUT_SLOTS-1].pos,(Vec){0,0,10});
+    if (!advance_astronauts(&rescue,0.02f,0) || rescue.rescued != 1 ||
+        advance_astronauts(&rescue,0.02f,0) || rescue.rescued != 1) return false;
+
     PlanetAppearance reveal = {0};
     if (planet_draw_scale(&reveal,3300,0) != 0) return false;
     float growing = planet_draw_scale(&reveal,3150,0.5f);
@@ -2961,6 +3141,7 @@ static bool smoke_test(const Audio *audio)
     ship.yaw = atan2f(approach.x,approach.z);
     ship.pitch = asinf(approach.y);
     ship.shutdowns = 3;
+    ship.rescued = 2;
     ship.missiles_used = 2;
     bool entered = false;
     for (int frame = 0; frame < 360; frame++) {
@@ -2972,7 +3153,7 @@ static bool smoke_test(const Audio *audio)
     Vec exit;
     if (!entered || !red_dimension || ship.transit > 0 || !portal_position(&exit) ||
         ship.dead || fabsf(length(sub(ship.pos,exit))-210) > 0.02f ||
-        ship.missiles_used != 2 || ship.shutdowns != 3) return false;
+        ship.missiles_used != 2 || ship.shutdowns != 3 || ship.rescued != 2) return false;
     draw_red_sky(flight_camera(&ship,6,0,0));
     if (((pixels[0]>>16)&255) <= ((pixels[0]>>8)&255)+12) return false;
     Ship saucer_view = {0};
@@ -2992,7 +3173,7 @@ static bool smoke_test(const Audio *audio)
         if (!red_dimension && ship.transit == 0) break;
     }
     return !ship.dead && !red_dimension && ship.transit == 0 &&
-           ship.missiles_used == 2 && ship.shutdowns == 3;
+           ship.missiles_used == 2 && ship.shutdowns == 3 && ship.rescued == 2;
 }
 
 int main(int argc, char **argv)
@@ -3069,6 +3250,7 @@ int main(int argc, char **argv)
                         audio.restart = AUDIO_RATE/5;
                         audio.impact = 0;
                         audio.missile_launch = audio.missile_hit = 0;
+                        audio.rescue = 0;
                     }
                 }
             }
@@ -3087,6 +3269,7 @@ int main(int argc, char **argv)
             fly(&ship,steer,climb,throttle,boost,brake,dt,time);
             if (ship.dead && !was_dead) audio.impact = AUDIO_RATE/2;
             if (ship.transit <= 0) advance_enemies(&ship,dt,time);
+            if (advance_astronauts(&ship,dt,time)) audio.rescue = AUDIO_RATE/4;
             float orbit_input = keys[SDL_SCANCODE_E]-keys[SDL_SCANCODE_Q];
             if (orbit_input != 0) orbit = remainderf(orbit+orbit_input*2.1f*dt,2*pi);
             else orbit = approach(orbit,0,1-expf(-5.0f*dt));
