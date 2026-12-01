@@ -36,3 +36,7 @@ Keep `radio.wav` alongside the executable to hear the cockpit radio.
 ```sh
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./star-fracture --smoke-test
 ```
+
+## Preview
+
+![Star Fracture gameplay preview](preview.png)
