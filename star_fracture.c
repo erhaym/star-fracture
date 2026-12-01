@@ -321,8 +321,7 @@ static bool load_radio(Radio *radio)
         while (end && voice[end-1] == 128) end--;
         radio->lengths[i] = end;
     }
-    radio->enabled = true;
-    radio->next = AUDIO_RATE*16/5;
+    radio->enabled = false;
     radio->last_spoken = -1;
     radio->random = (uint32_t)SDL_GetPerformanceCounter();
     return true;
@@ -2239,9 +2238,11 @@ static bool smoke_test(const Audio *audio)
     if (trail_pixels == 0) return false;
 
     Radio radio = audio->radio;
-    if (!radio.voice) return false;
+    if (!radio.voice || radio.enabled || radio_sample(&radio,0,0.5f) != 0) return false;
     for (int i = 0; i < RADIO_LINES; i++)
         if (radio.lengths[i] < RADIO_RATE || radio.lengths[i] >= RADIO_SLOT) return false;
+    radio.enabled = true;
+    radio.next = AUDIO_RATE/4;
     uint64_t start = radio.next;
     if (radio_sample(&radio,start-1,0.5f) != 0 ||
         fabsf(radio_sample(&radio,start,0.5f)) < 0.02f) return false;
