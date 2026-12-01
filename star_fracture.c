@@ -25,6 +25,8 @@ enum { MISSILE_CAPACITY = 12, MISSILE_SLOTS = 24 };
 enum { MISSILE_FREE, MISSILE_FLYING, MISSILE_IMPACT };
 static const float reload_seconds = 1.1f;
 typedef struct { Vec pos, velocity; float age; int state; } Missile;
+enum { ENEMY_SLOTS = 4 };
+typedef struct { Vec pos, velocity; float remaining, phase; } Enemy;
 typedef struct {
     Vec pos;
     float yaw, pitch, speed, bank;
@@ -35,6 +37,10 @@ typedef struct {
     Missile missiles[MISSILE_SLOTS];
     unsigned missiles_used;
     float fire_cooldown, reload_time;
+    Enemy enemies[ENEMY_SLOTS];
+    unsigned shutdowns;
+    uint32_t encounter_seed;
+    float encounter_timer;
 } Ship;
 
 static const Vec sun_direction = {-0.42f,0.66f,-0.62f};
@@ -1711,7 +1717,7 @@ static float body_distance(const Body *body, Vec position, float time)
     return wreck_distance(body,position,time);
 }
 
-static bool fire_missile(Ship *ship)
+static bool fire_missile(Ship *ship, Vec aim)
 {
     if (ship->dead || ship->missiles_used >= MISSILE_CAPACITY ||
         ship->reload_time > 0 || ship->fire_cooldown > 0) return false;
@@ -1722,8 +1728,9 @@ static bool fire_missile(Ship *ship)
         float side = ship->missiles_used%2 ? 2.85f : -2.85f;
         Vec right = add(mul(pose.right,cosf(ship->bank)),mul(pose.up,sinf(ship->bank)));
         Vec origin = add(ship->pos,add(mul(right,side),mul(pose.up,-0.52f)));
-        *missile = (Missile){add(origin,mul(pose.forward,1.65f)),
-            mul(pose.forward,790+ship->speed),0,MISSILE_FLYING};
+        Vec launch = add(origin,mul(pose.forward,1.65f));
+        Vec direction = unit(sub(aim,launch));
+        *missile = (Missile){launch,mul(direction,790+ship->speed),0,MISSILE_FLYING};
         ship->missiles_used++;
         ship->fire_cooldown = 0.19f;
         return true;
@@ -1769,7 +1776,74 @@ static bool missile_contact(Vec start, Vec direction, float distance, float time
     return true;
 }
 
-static bool advance_missiles(Ship *ship, float dt, float time)
+static int enemy_contact(const Ship *ship, Vec start, Vec direction, float maximum, Vec *hit)
+{
+    int enemy_index = -1;
+    for (int i = 0; i < ENEMY_SLOTS; i++) {
+        const Enemy *enemy = &ship->enemies[i];
+        if (enemy->remaining <= 0) continue;
+        Vec offset = sub(enemy->pos,start);
+        float along = dot(offset,direction);
+        float chord = 12*12-dot(offset,offset)+along*along;
+        if (chord < 0) continue;
+        float half = sqrtf(chord);
+        float entry = fmaxf(0,along-half);
+        if (along+half < 0 || entry >= maximum) continue;
+        maximum = entry;
+        enemy_index = i;
+    }
+    if (enemy_index >= 0) *hit = add(start,mul(direction,maximum));
+    return enemy_index;
+}
+
+static float encounter_random(Ship *ship)
+{
+    ship->encounter_seed = ship->encounter_seed*1664525u+1013904223u;
+    return (ship->encounter_seed >> 8)/16777216.0f;
+}
+
+static void advance_enemies(Ship *ship, float dt, float time)
+{
+    int available = -1;
+    for (int i = 0; i < ENEMY_SLOTS; i++) {
+        Enemy *enemy = &ship->enemies[i];
+        enemy->remaining -= dt;
+        if (enemy->remaining <= 0 || length(sub(enemy->pos,ship->pos)) > 1500) {
+            enemy->remaining = 0;
+            available = i;
+            continue;
+        }
+        Vec drift = {0,9*cosf(time*1.6f+enemy->phase),0};
+        enemy->pos = add(enemy->pos,mul(add(enemy->velocity,drift),dt));
+        for (size_t j = 0; j < body_count; j++) {
+            if (body_distance(&bodies[j],enemy->pos,time) > 0) continue;
+            enemy->remaining = 0;
+            available = i;
+            break;
+        }
+    }
+    ship->encounter_timer -= dt;
+    if (ship->dead || available < 0 || ship->encounter_timer > 0) return;
+    Camera pose = orientation(ship);
+    float side = encounter_random(ship) < 0.5f ? -1 : 1;
+    float distance = 275+encounter_random(ship)*330;
+    float lateral = side*(32+encounter_random(ship)*130);
+    float height = (encounter_random(ship)-0.5f)*104;
+    Vec spawn = add(ship->pos,add(mul(pose.forward,distance),
+                    add(mul(pose.right,lateral),mul(pose.up,height))));
+    ship->encounter_timer = 2.0f+encounter_random(ship)*3.2f;
+    for (size_t i = 0; i < body_count; i++) {
+        if (body_distance(&bodies[i],spawn,time) >= 30) continue;
+        ship->encounter_timer = 0.6f;
+        return;
+    }
+    float crossing = 24+encounter_random(ship)*30;
+    Vec velocity = add(mul(pose.right,-side*crossing),
+                       mul(pose.forward,-28+encounter_random(ship)*57));
+    ship->enemies[available] = (Enemy){spawn,velocity,11,encounter_random(ship)*2*pi};
+}
+
+static bool advance_missiles(Ship *ship, float dt, float time, Vec aim)
 {
     ship->fire_cooldown = fmaxf(0,ship->fire_cooldown-dt);
     if (ship->reload_time > 0) {
@@ -1790,9 +1864,23 @@ static bool advance_missiles(Ship *ship, float dt, float time)
             continue;
         }
         Vec direction = unit(missile->velocity);
-        float distance = length(missile->velocity)*dt;
+        float speed = length(missile->velocity);
+        Vec course = unit(sub(aim,missile->pos));
+        if (dot(direction,course) > 0) {
+            float turn = 1-expf(-3.8f*dt);
+            direction = unit(add(mul(direction,1-turn),mul(course,turn)));
+        }
+        float distance = speed*dt;
+        missile->velocity = mul(direction,speed);
         Vec hit;
-        if (distance > 0 && missile_contact(missile->pos,direction,distance,time,&hit)) {
+        bool hit_body = distance > 0 && missile_contact(missile->pos,direction,distance,time,&hit);
+        float limit = hit_body ? length(sub(hit,missile->pos)) : distance;
+        int enemy = enemy_contact(ship,missile->pos,direction,limit,&hit);
+        if (enemy >= 0) {
+            ship->enemies[enemy].remaining = 0;
+            ship->shutdowns++;
+        }
+        if (hit_body || enemy >= 0) {
             missile->state = MISSILE_IMPACT;
             missile->age = 0;
             missile->pos = hit;
@@ -1839,6 +1927,9 @@ static void fly(Ship *ship, float steer, float climb, int throttle, bool boost,
         for (int i = 0; i < MISSILE_SLOTS; i++)
             if (ship->missiles[i].state != MISSILE_FREE)
                 ship->missiles[i].pos = add(ship->missiles[i].pos,shift);
+        for (int i = 0; i < ENEMY_SLOTS; i++)
+            if (ship->enemies[i].remaining > 0)
+                ship->enemies[i].pos = add(ship->enemies[i].pos,shift);
     }
     update_bodies(time);
     for (size_t i = 0; i < body_count; i++) {
@@ -1883,6 +1974,42 @@ static void draw_explosion(Camera cam, Vec center, float age)
     }
 }
 
+static void draw_enemies(Camera cam, const Ship *ship, float time)
+{
+    for (int i = 0; i < ENEMY_SLOTS; i++) {
+        const Enemy *enemy = &ship->enemies[i];
+        if (enemy->remaining <= 0) continue;
+        Vec view = camera_point(cam,enemy->pos);
+        if (!world_visible(view,14)) continue;
+        Vec forward = unit(enemy->velocity);
+        Vec right = unit(cross((Vec){0,1,0},forward));
+        Camera pose = {enemy->pos,right,cross(forward,right),forward};
+        const Vec hull[] = {{0,0,9},{-3,-1,-5},{0,2.4f,-3},{3,-1,-5}};
+        aircraft_panel(cam,pose,hull,(Vec){0,0.65f,0},0x9a7470);
+        for (int side = -1; side <= 1; side += 2) {
+            const Vec wing[] = {{1.1f*side,0,4},{9.5f*side,0,-0.5f},
+                                {6.2f*side,-1.0f,-7},{1.6f*side,-0.4f,-4}};
+            aircraft_panel(cam,pose,wing,(Vec){0,0.42f,0},0x6a5562);
+            float x = side*5.0f;
+            aircraft_emissive(cam,pose,(Vec){x-0.8f,0.31f,-3},
+                (Vec){x+0.8f,0.31f,-3},(Vec){x+0.8f,-0.4f,-5},
+                (Vec){x-0.8f,-0.4f,-5},0xffed774d);
+        }
+        if (view.z < 24 || view.z > 1000) continue;
+        Screen mark = project(view);
+        int x = (int)mark.x, y = (int)mark.y;
+        int radius = (int)clamp(11+focal*9/view.z,12,25);
+        if (x-radius < 0 || x+radius >= WIDTH || y-radius < 0 || y+radius >= HEIGHT)
+            continue;
+        if (depth[y*WIDTH+x] > 1/(view.z-14)) continue;
+        uint32_t color = shade(0xbd6559,0.85f+0.12f*sinf(time*4+enemy->phase));
+        rect(x-radius,y-radius,4,1,color);
+        rect(x-radius,y-radius,1,4,color);
+        rect(x+radius-3,y+radius,4,1,color);
+        rect(x+radius,y+radius-3,1,4,color);
+    }
+}
+
 static void draw_missiles(Camera cam, const Ship *ship)
 {
     for (int i = 0; i < MISSILE_SLOTS; i++) {
@@ -1903,21 +2030,39 @@ static void draw_missiles(Camera cam, const Ship *ship)
         Vec direction = unit(missile->velocity);
         Vec right = unit(cross((Vec){0,1,0},direction));
         Vec up = cross(direction,right);
-        Vec front = add(missile->pos,mul(direction,1.05f));
-        Vec rear = sub(missile->pos,mul(direction,0.82f));
-        Vec ring[] = {right,up,mul(right,-1),mul(up,-1)};
-        for (int side = 0; side < 4; side++) {
-            Vec a = add(rear,mul(ring[side],0.28f));
-            Vec b = add(rear,mul(ring[(side+1)%4],0.28f));
-            triangle(cam,front,a,b,side%2 ? 0xffb7c4c9 : 0xffe6eceb);
+        Camera pose = {missile->pos,right,up,direction};
+        const Vec nose_base = {0,0,0.64f}, cone = model_point(pose,(Vec){0,0,1.56f});
+        const Vec nozzle = {0,0,-1.34f}, stripe = {0,0,0.31f}, stripe_end = {0,0,0.42f};
+        for (int side = 0; side < 8; side++) {
+            float a = side*pi/4, b = (side+1)*pi/4;
+            Vec f0 = aircraft_ring(nose_base,0.20f,0.20f,a);
+            Vec f1 = aircraft_ring(nose_base,0.20f,0.20f,b);
+            Vec n0 = aircraft_ring(nozzle,0.17f,0.17f,a);
+            Vec n1 = aircraft_ring(nozzle,0.17f,0.17f,b);
+            aircraft_quad(cam,pose,n0,n1,f1,f0,0xaab4af);
+            ship_face(cam,model_point(pose,f0),model_point(pose,f1),cone,0x535f68);
+            Vec s0 = aircraft_ring(stripe,0.207f,0.207f,a);
+            Vec s1 = aircraft_ring(stripe,0.207f,0.207f,b);
+            Vec s2 = aircraft_ring(stripe_end,0.207f,0.207f,b);
+            Vec s3 = aircraft_ring(stripe_end,0.207f,0.207f,a);
+            aircraft_quad(cam,pose,s0,s1,s2,s3,0x9b6946);
+            if (side%2 == 0) {
+                Vec base = aircraft_ring((Vec){0,0,-0.65f},0.17f,0.17f,a);
+                Vec tip = aircraft_ring((Vec){0,0,-1.15f},0.46f,0.46f,a);
+                Vec rear = aircraft_ring((Vec){0,0,-1.28f},0.17f,0.17f,a);
+                ship_face(cam,model_point(pose,base),model_point(pose,tip),
+                          model_point(pose,rear),0x6a767b);
+            }
         }
-        // A short emissive trail makes the projectile readable beyond mesh size.
-        float length = fminf(24,missile->age*620+1.6f);
-        Vec middle = sub(rear,mul(direction,length*0.33f));
+        // A tight exhaust flame starts at the nozzle and fades into the trail.
+        float length = fminf(16,missile->age*490+1.6f);
+        Vec rear = model_point(pose,nozzle);
+        Vec middle = sub(rear,mul(direction,length*0.24f));
         Vec tail = sub(rear,mul(direction,length));
+        Vec ring[] = {right,up};
         for (int axis = 0; axis < 2; axis++) {
-            Vec core = mul(ring[axis],0.35f), fade = mul(ring[axis],0.19f);
-            triangle(cam,sub(rear,core),add(rear,core),add(middle,fade),0xffffcf8e);
+            Vec core = mul(ring[axis],0.19f), fade = mul(ring[axis],0.11f);
+            triangle(cam,sub(rear,core),add(rear,core),add(middle,fade),0xffffdeaa);
             triangle(cam,sub(rear,core),add(middle,fade),sub(middle,fade),0xffffa159);
             triangle(cam,sub(middle,fade),add(middle,fade),tail,0xff88442e);
         }
@@ -2088,7 +2233,11 @@ static void draw_flight_hud(const Ship *ship, float flame)
 {
     const uint32_t dim = 0xff789ca5, readout = 0xffc1e6e9, warm = 0xffffcc83;
     const int panel_x = 11, panel_y = HEIGHT-72;
-    hud_frame(panel_x,panel_y,124,61);
+    hud_frame(panel_x,panel_y-10,124,71);
+    char score[16];
+    snprintf(score,sizeof score,"%03u",ship->shutdowns);
+    instrument_text(panel_x+6,panel_y-5,1,"SHUTDOWNS",dim);
+    instrument_text(panel_x+61,panel_y-5,1,score,readout);
     instrument_text(panel_x+6,panel_y+9,1,"SPD",dim);
     char speed[8], attitude[32], heading[12];
     snprintf(speed,sizeof speed,"%+04d",(int)lroundf(ship->speed));
@@ -2130,7 +2279,7 @@ static void draw_flight_hud(const Ship *ship, float flame)
     instrument_text(compass_x-17,compass_y+34,1,heading,readout);
 }
 
-static void draw_frame(const Ship *ship, float flame, float time, float orbit, float elevation)
+static Camera flight_camera(const Ship *ship, float time, float orbit, float elevation)
 {
     Camera pose = orientation(ship);
     Camera cam = pose;
@@ -2152,12 +2301,28 @@ static void draw_frame(const Ship *ship, float flame, float time, float orbit, f
     cam.forward = unit(sub(focus,cam.eye));
     cam.right = unit(cross(pose.up,cam.forward));
     cam.up = cross(cam.forward,cam.right);
+    return cam;
+}
+
+static Vec crosshair_target(const Ship *ship, Camera cam, float time)
+{
+    const float range = 3000;
+    Vec target;
+    bool hit_body = missile_contact(cam.eye,cam.forward,range,time,&target);
+    float limit = hit_body ? length(sub(target,cam.eye)) : range;
+    if (enemy_contact(ship,cam.eye,cam.forward,limit,&target) >= 0 || hit_body) return target;
+    return add(cam.eye,mul(cam.forward,range));
+}
+
+static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
+{
     for (int i = 0; i < WIDTH*HEIGHT; i++) pixels[i] = void_color;
     memset(depth, 0, sizeof depth);
     draw_deep_sky(cam,time);
     draw_sun(cam,time);
     draw_stars(cam,time);
     draw_world(cam,time);
+    draw_enemies(cam,ship,time);
     draw_missiles(cam,ship);
     if (ship->dead) {
         draw_explosion(cam,ship->pos,ship->crash_time);
@@ -2166,7 +2331,7 @@ static void draw_frame(const Ship *ship, float flame, float time, float orbit, f
         center_text(100,2,"PRESS R TO RESTART",0xffe0d9d4);
         return;
     }
-    draw_f16(cam,pose,ship->bank,flame,time);
+    draw_f16(cam,orientation(ship),ship->bank,flame,time);
 
     uint32_t dim = 0xff525c64;
     rect(WIDTH/2-9,HEIGHT/2,4,1,dim);
@@ -2218,17 +2383,18 @@ static bool smoke_test(const Audio *audio)
         pixels[(HEIGHT-67+speed_graph_y(205))*WIDTH+127] != 0xffb7e5df ||
         pixels[(HEIGHT-22)*WIDTH+69+3*(MISSILE_CAPACITY-1)] != 0xff7dced7) return false;
 
+    const Vec forward_aim = {0,0,3000};
     Ship loadout = {0};
     for (unsigned i = 0; i < MISSILE_CAPACITY; i++) {
-        if (!fire_missile(&loadout) || fire_missile(&loadout)) return false;
-        advance_missiles(&loadout,0.20f,0);
+        if (!fire_missile(&loadout,forward_aim) || fire_missile(&loadout,forward_aim)) return false;
+        advance_missiles(&loadout,0.20f,0,forward_aim);
     }
-    if (loadout.missiles_used != MISSILE_CAPACITY || fire_missile(&loadout)) return false;
+    if (loadout.missiles_used != MISSILE_CAPACITY || fire_missile(&loadout,forward_aim)) return false;
     reload_missiles(&loadout);
-    advance_missiles(&loadout,0.5f,0);
-    if (loadout.reload_time <= 0 || fire_missile(&loadout)) return false;
-    advance_missiles(&loadout,loadout.reload_time,0);
-    if (loadout.missiles_used != 0 || !fire_missile(&loadout)) return false;
+    advance_missiles(&loadout,0.5f,0,forward_aim);
+    if (loadout.reload_time <= 0 || fire_missile(&loadout,forward_aim)) return false;
+    advance_missiles(&loadout,loadout.reload_time,0,forward_aim);
+    if (loadout.missiles_used != 0 || !fire_missile(&loadout,forward_aim)) return false;
     Camera missile_view = {{0,6,-18},{1,0,0},{0,1,0},{0,0,1}};
     memset(depth,0,sizeof depth);
     draw_missiles(missile_view,&loadout);
@@ -2236,6 +2402,29 @@ static bool smoke_test(const Audio *audio)
     for (int i = 0; i < WIDTH*HEIGHT; i++)
         trail_pixels += depth[i] > 0 && pixels[i] == 0xffffa159;
     if (trail_pixels == 0) return false;
+
+    Ship guided = {0};
+    Camera side_view = flight_camera(&guided,0,pi/2,0);
+    Vec side_aim = crosshair_target(&guided,side_view,0);
+    if (!fire_missile(&guided,side_aim)) return false;
+    Missile *steering = &guided.missiles[0];
+    if (dot(unit(steering->velocity),side_view.forward) < 0.98f ||
+        fabsf(unit(steering->velocity).z) > 0.25f) return false;
+    float before_turn = steering->velocity.z;
+    Vec new_aim = add(side_aim,(Vec){0,0,1000});
+    advance_missiles(&guided,0.10f,0,new_aim);
+    if (steering->velocity.z <= before_turn+20) return false;
+
+    Ship encounter = {.encounter_seed = 19};
+    advance_enemies(&encounter,0.02f,0);
+    if (encounter.enemies[ENEMY_SLOTS-1].remaining <= 0 ||
+        encounter.encounter_timer > 5.2f) return false;
+    encounter = (Ship){0};
+    if (!fire_missile(&encounter,forward_aim)) return false;
+    encounter.enemies[0] = (Enemy){{-2.85f,-0.52f,30},{0,0,-12},10,0};
+    encounter.missiles[1] = encounter.missiles[0];
+    if (!advance_missiles(&encounter,0.032f,0,forward_aim) || encounter.shutdowns != 1 ||
+        encounter.enemies[0].remaining > 0) return false;
 
     Radio radio = audio->radio;
     if (!radio.voice || radio.enabled || radio_sample(&radio,0,0.5f) != 0) return false;
@@ -2297,7 +2486,7 @@ static bool smoke_test(const Audio *audio)
     if (kinds != (1u << EMPTY)-1) return false;
 
     loadout = (Ship){.pos = {CHUNK_SIZE*0.5f-1,0,0}, .yaw = pi/2, .speed = 125};
-    if (!fire_missile(&loadout)) return false;
+    if (!fire_missile(&loadout,forward_aim)) return false;
     float old_missile_x = loadout.missiles[0].pos.x;
     fly(&loadout,0,0,0,false,false,0.032f,0);
     if (origin.x != 1 || fabsf(loadout.pos.x-(-CHUNK_SIZE*0.5f+3)) > 0.01f ||
@@ -2343,7 +2532,7 @@ static bool smoke_test(const Audio *audio)
     loadout = (Ship){0};
     loadout.missiles[0] = (Missile){add(target,(Vec){0,0,-radius-9}),
                                    {0,0,790},0,MISSILE_FLYING};
-    if (!advance_missiles(&loadout,0.032f,2) ||
+    if (!advance_missiles(&loadout,0.032f,2,target) ||
         loadout.missiles[0].state != MISSILE_IMPACT ||
         fabsf(length(sub(loadout.missiles[0].pos,target))-radius) > 0.03f) return false;
 
@@ -2354,7 +2543,7 @@ static bool smoke_test(const Audio *audio)
     stream_chunks();
     update_bodies(2);
     ship = (Ship){0};
-    draw_frame(&ship,0,2,0,0);
+    draw_frame(&ship,0,2,flight_camera(&ship,2,0,0));
     int distant_geometry = 0;
     for (int i = 0; i < WIDTH*HEIGHT; i++)
         distant_geometry += depth[i] > 0.00025f && depth[i] < 0.007f &&
@@ -2397,7 +2586,7 @@ int main(int argc, char **argv)
         fprintf(stderr,"Display setup failed: %s\n", SDL_GetError());
         result = 1;
     } else {
-        Ship ship = {0};
+        Ship ship = {.encounter_seed = (uint32_t)SDL_GetPerformanceCounter()};
         bool running = true;
         Uint64 previous = SDL_GetPerformanceCounter();
         float time = 0, next_title = 0, orbit = 0, mouse_orbit = 0, elevation = 0;
@@ -2428,7 +2617,7 @@ int main(int argc, char **argv)
                         update_title(window,&ship,&audio,time);
                     }
                     if (event.key.keysym.sym == SDLK_r) {
-                        ship = (Ship){0};
+                        ship = (Ship){.encounter_seed = (uint32_t)SDL_GetPerformanceCounter()};
                         origin = (ChunkCoord){0};
                         stream_chunks();
                         mouse_orbit = elevation = orbit = 0;
@@ -2452,17 +2641,20 @@ int main(int argc, char **argv)
             bool was_dead = ship.dead;
             fly(&ship,steer,climb,throttle,boost,brake,dt,time);
             if (ship.dead && !was_dead) audio.impact = AUDIO_RATE/2;
-            if (advance_missiles(&ship,dt,time)) audio.missile_hit = AUDIO_RATE/4;
+            advance_enemies(&ship,dt,time);
+            float orbit_input = keys[SDL_SCANCODE_E]-keys[SDL_SCANCODE_Q];
+            if (orbit_input != 0) orbit = remainderf(orbit+orbit_input*2.1f*dt,2*pi);
+            else orbit = approach(orbit,0,1-expf(-5.0f*dt));
+            Camera camera = flight_camera(&ship,time,mouse_orbit+orbit,elevation);
+            Vec aim = crosshair_target(&ship,camera,time);
+            if (advance_missiles(&ship,dt,time,aim)) audio.missile_hit = AUDIO_RATE/4;
             if ((fire_pressed || (SDL_GetMouseState(NULL,NULL)&SDL_BUTTON_LMASK)) &&
-                fire_missile(&ship))
+                fire_missile(&ship,aim))
                 audio.missile_launch = AUDIO_RATE/7;
             float flame = brake ? 0 : boost ? 1.35f :
                 throttle > 0 ? 0.75f : fmaxf(0,ship.speed)/410;
             queue_audio(&audio,ship.dead ? 0 : flame);
-            float orbit_input = keys[SDL_SCANCODE_E]-keys[SDL_SCANCODE_Q];
-            if (orbit_input != 0) orbit = remainderf(orbit+orbit_input*2.1f*dt,2*pi);
-            else orbit = approach(orbit,0,1-expf(-5.0f*dt));
-            draw_frame(&ship,flame,time,mouse_orbit+orbit,elevation);
+            draw_frame(&ship,flame,time,camera);
             if (SDL_UpdateTexture(texture,NULL,pixels,WIDTH*(int)sizeof *pixels) < 0 ||
                 SDL_RenderClear(renderer) < 0 || SDL_RenderCopy(renderer,texture,NULL,NULL) < 0) {
                 fprintf(stderr,"Rendering failed: %s\n", SDL_GetError());
