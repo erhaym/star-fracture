@@ -1,0 +1,14 @@
+*.md
+!/README.md
+
+# Local tooling and credentials
+/.agents/
+/.aws/
+/.codex/
+.env
+.env.*
+
+# Build products
+/star-fracture
+/star-fracture.exe
+*.o
