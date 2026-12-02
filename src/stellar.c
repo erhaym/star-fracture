@@ -14,7 +14,7 @@ enum { MENU_SCALE = 2, MENU_WIDTH = 640*MENU_SCALE, MENU_HEIGHT = 360*MENU_SCALE
 static int WIDTH = 640, HEIGHT = 360;
 static const float pi = 3.14159265359f;
 static float focal = 269.3333f;
-static const float max_yaw_rate = 1.52f, max_roll_rate = 2.35f;
+static const float max_yaw_rate = 1.52f, max_pitch_rate = 1.30f, max_roll_rate = 2.35f;
 static const float near_plane = 0.35f;
 static const uint32_t void_color = 0xff030408;
 
@@ -37,8 +37,9 @@ typedef struct { Vec pos, velocity; float remaining, spin; } Astronaut;
 typedef struct {
     Vec pos;
     Vec forward, right;
-    float yaw_rate, roll_rate, yaw_thrust;
-    bool yaw_commanded;
+    float yaw_rate, pitch_rate, roll_rate, yaw_thrust;
+    float pitch_lag, pitch_thrust, elevator;
+    bool yaw_commanded, pitch_commanded;
     float speed, aileron;
     bool dead;
     float crash_time;
@@ -1484,7 +1485,7 @@ static void draw_fighter_booster(Camera cam, Camera pose, float x, float flame, 
     }
 }
 
-static void draw_spacefighter_wing(Camera cam, Camera pose, int side, float bank, float time)
+static void draw_spacefighter_wing(Camera cam, Camera pose, int side, float bank, float elevator, float time)
 {
     const Vec chine[] = {
         {0.40f*side,0.12f,4.18f},{1.37f*side,0.10f,1.56f},
@@ -1499,10 +1500,24 @@ static void draw_spacefighter_wing(Camera cam, Camera pose, int side, float bank
         {4.19f*side,0.04f+bank*side*0.34f,-2.60f},
         {1.20f*side,0.08f+bank*side*0.34f,-2.91f}
     };
-    const Vec tailplane[] = {
+    Vec tailplane[] = {
         {0.69f*side,0.03f,-3.20f},{2.54f*side,0.08f,-4.43f},
         {2.49f*side,0.08f,-5.00f},{0.62f*side,0.03f,-5.22f}
     };
+    Vec elevator_panel[] = {
+        add(tailplane[1],mul(sub(tailplane[2],tailplane[1]),0.40f)),
+        tailplane[2], tailplane[3],
+        add(tailplane[0],mul(sub(tailplane[3],tailplane[0]),0.76f))
+    };
+    tailplane[2] = elevator_panel[0];
+    tailplane[3] = elevator_panel[3];
+    float elevator_cos = cosf(elevator), elevator_sin = sinf(elevator);
+    for (int i = 1; i <= 2; i++) {
+        Vec hinge = elevator_panel[i == 1 ? 0 : 3];
+        Vec edge = sub(elevator_panel[i],hinge);
+        elevator_panel[i].y = hinge.y+edge.y*elevator_cos-edge.z*elevator_sin;
+        elevator_panel[i].z = hinge.z+edge.z*elevator_cos+edge.y*elevator_sin;
+    }
     const Vec fin[] = {
         {0.84f*side,0.26f,-2.49f},{1.72f*side,1.83f,-3.97f},
         {1.86f*side,1.78f,-4.83f},{1.04f*side,0.24f,-4.88f}
@@ -1515,6 +1530,7 @@ static void draw_spacefighter_wing(Camera cam, Camera pose, int side, float bank
     aircraft_panel(cam,pose,wing,(Vec){0,0.070f,0},0xe7e9e3);
     aircraft_panel(cam,pose,control,(Vec){0,0.055f,0},0xa8b5bd);
     aircraft_panel(cam,pose,tailplane,(Vec){0,0.067f,0},0xd2d8d7);
+    aircraft_panel(cam,pose,elevator_panel,(Vec){0,0.067f,0},0xa8b5bd);
     aircraft_panel(cam,pose,fin,(Vec){0.058f,0,0},0xc4cdcf);
     aircraft_quad(cam,pose,panel[0],panel[1],panel[2],panel[3],0xd2d7d4);
     Vec seam_start = add(panel[0],mul(sub(panel[1],panel[0]),0.64f));
@@ -1539,60 +1555,78 @@ static void draw_spacefighter_wing(Camera cam, Camera pose, int side, float bank
     }
 }
 
-static Vec rcs_ring(Vec port, int side, float offset, float radius, float angle)
+static Vec rcs_ring(Vec port, Vec axis, float offset, float radius, float angle)
 {
-    return add(port,(Vec){side*offset,radius*cosf(angle),radius*sinf(angle)});
+    float radial = radius*cosf(angle);
+    return add(add(port,mul(axis,offset)),
+               (Vec){radial*fabsf(axis.y),radial*fabsf(axis.x),radius*sinf(angle)});
 }
 
-static void draw_rcs(Camera cam, Camera pose, float yaw, bool commanded, float time)
+static void draw_rcs_nozzle(Camera cam, Camera pose, Vec port, Vec axis,
+                            float thrust, bool commanded, float time)
 {
-    // Mount the aft pair outboard on the wings, clear of the main engine nacelles.
-    const Vec ports[] = {{0.93f,0.17f,2.77f},{3.66f,0.26f,-1.89f}};
-    for (int i = 0; i < 2; i++) {
-        for (int side = -1; side <= 1; side += 2) {
-            Vec port = ports[i];
+    bool firing = thrust > 0.03f;
+    Vec chamber = model_point(pose,add(port,mul(axis,0.10f)));
+    float plume = 0.30f+thrust*(0.55f+0.09f*sinf(time*53+port.z));
+    Vec tip = model_point(pose,add(port,mul(axis,plume)));
+    uint32_t core = firing ? mix_color(0x272b30,0xffffff,thrust) : 0xff191f27;
+    for (int face = 0; face < 8; face++) {
+        float a = face*pi/4, b = (face+1)*pi/4;
+        Vec rim_a = rcs_ring(port,axis,0.24f,0.16f,a);
+        Vec rim_b = rcs_ring(port,axis,0.24f,0.16f,b);
+        Vec mouth_a = rcs_ring(port,axis,0.24f,0.11f,a);
+        Vec mouth_b = rcs_ring(port,axis,0.24f,0.11f,b);
+        aircraft_quad(cam,pose,rcs_ring(port,axis,-0.18f,0.20f,a),
+                      rcs_ring(port,axis,-0.18f,0.20f,b),rim_b,rim_a,0x899aa3);
+        aircraft_quad(cam,pose,rim_a,rim_b,mouth_b,mouth_a,0xd3dad8);
+        Vec outer_a = model_point(pose,mouth_a), outer_b = model_point(pose,mouth_b);
+        triangle(cam,outer_a,outer_b,chamber,core);
+        if (firing && commanded)
+            triangle(cam,outer_a,outer_b,tip,face%2 ? 0xffe6e9ed : 0xffffffff);
+    }
+}
+
+static void draw_rcs(Camera cam, Camera pose, const Ship *ship, float time)
+{
+    float yaw = ship ? ship->yaw_thrust : 0;
+    float pitch = ship ? ship->pitch_thrust : 0;
+    const Vec yaw_ports[] = {{0.93f,0.17f,2.77f},{3.66f,0.26f,-1.89f}};
+    for (int side = -1; side <= 1; side += 2) {
+        for (int i = 0; i < 2; i++) {
+            Vec port = yaw_ports[i];
             port.x *= side;
-            bool firing = fabsf(yaw) > 0.03f && side*(i == 0 ? -yaw : yaw) > 0;
-            Vec chamber = model_point(pose,add(port,(Vec){side*0.10f,0,0}));
-            Vec tip = model_point(pose,add(port,
-                (Vec){side*(0.30f+fabsf(yaw)*(0.55f+0.09f*sinf(time*53+i))),0,0}));
-            for (int face = 0; face < 8; face++) {
-                float a = face*pi/4, b = (face+1)*pi/4;
-                Vec rim_a = rcs_ring(port,side,0.24f,0.16f,a);
-                Vec rim_b = rcs_ring(port,side,0.24f,0.16f,b);
-                Vec mouth_a = rcs_ring(port,side,0.24f,0.11f,a);
-                Vec mouth_b = rcs_ring(port,side,0.24f,0.11f,b);
-                aircraft_quad(cam,pose,rcs_ring(port,side,-0.18f,0.20f,a),
-                              rcs_ring(port,side,-0.18f,0.20f,b),rim_b,rim_a,0x899aa3);
-                aircraft_quad(cam,pose,rim_a,rim_b,mouth_b,mouth_a,0xd3dad8);
-                Vec outer_a = model_point(pose,mouth_a), outer_b = model_point(pose,mouth_b);
-                uint32_t core = firing ? mix_color(0x272b30,0xffffff,fabsf(yaw)) : 0xff191f27;
-                triangle(cam,outer_a,outer_b,chamber,core);
-                if (firing && commanded)
-                    triangle(cam,outer_a,outer_b,tip,face%2 ? 0xffe6e9ed : 0xffffffff);
-            }
+            draw_rcs_nozzle(cam,pose,port,(Vec){side,0,0},
+                            fmaxf(0,side*(i == 0 ? -yaw : yaw)),ship && ship->yaw_commanded,time);
         }
+        // Split the rear pitch thrust symmetrically so it produces no roll.
+        Vec axis = {0,side,0};
+        draw_rcs_nozzle(cam,pose,(Vec){0,0.10f+side*0.27f,3.54f},axis,
+                        fmaxf(0,-side*pitch),ship && ship->pitch_commanded,time);
+        for (int wing = -1; wing <= 1; wing += 2)
+            draw_rcs_nozzle(cam,pose,(Vec){wing*3.18f,0.08f+side*0.14f,-2.05f},axis,
+                            0.5f*fmaxf(0,side*pitch),ship && ship->pitch_commanded,time);
     }
 }
 
 static void draw_fighter(Camera cam, Camera pose, float bank, float flame, float time,
-                         float yaw_thrust, bool yaw_commanded)
+                         const Ship *ship)
 {
+    float elevator = ship ? ship->elevator : 0;
     draw_fighter_fuselage(cam,pose);
     draw_fighter_intake(cam,pose);
     draw_fighter_canopy(cam,pose);
-    draw_spacefighter_wing(cam,pose,-1,bank,time);
-    draw_spacefighter_wing(cam,pose,1,bank,time);
+    draw_spacefighter_wing(cam,pose,-1,bank,elevator,time);
+    draw_spacefighter_wing(cam,pose,1,bank,elevator,time);
     draw_fighter_booster(cam,pose,-1.69f,flame,time);
     draw_fighter_booster(cam,pose,1.69f,flame,time);
     draw_fighter_exhaust(cam,pose,flame,time);
-    draw_rcs(cam,pose,yaw_thrust,yaw_commanded,time);
+    draw_rcs(cam,pose,ship,time);
 }
 
 static void draw_spacefighter(Camera cam, Camera pose, float bank, float flame, float time)
 {
     rotate_axes(&pose.right,&pose.up,bank);
-    draw_fighter(cam,pose,bank,flame,time,0,false);
+    draw_fighter(cam,pose,bank,flame,time,NULL);
 }
 
 static void draw_box(Camera cam, Vec center, Vec x, Vec y, Vec z, uint32_t color)
@@ -2192,7 +2226,8 @@ static void advance_transit(Ship *ship, float dt, float time)
         ship->encounter_timer = 4;
         ship->rescue_timer = 2;
         ship->speed = fmaxf(72,ship->speed);
-        ship->yaw_rate = ship->roll_rate = ship->yaw_thrust = 0;
+        ship->yaw_rate = ship->pitch_rate = ship->roll_rate = ship->yaw_thrust = 0;
+        ship->pitch_lag = ship->pitch_thrust = ship->elevator = 0;
     }
     if (ship->transit >= transit_duration) ship->transit = 0;
 }
@@ -2226,15 +2261,28 @@ static void fly(Ship *ship, float steer, float climb, float roll, int throttle, 
     ship->yaw_thrust = clamp((target_yaw_rate-ship->yaw_rate)/max_yaw_rate,-1,1);
     float yaw_angle = angular_step(&ship->yaw_rate,target_yaw_rate,4.5f,6.5f,dt);
     float roll_angle = angular_step(&ship->roll_rate,roll*max_roll_rate,7.5f,9.5f,dt);
-    if (yaw_angle || climb || roll_angle)
-        turn_ship(ship,yaw_angle,climb*1.30f*dt,roll_angle);
+    ship->pitch_commanded = climb != 0;
+    float target_pitch_rate = climb*max_pitch_rate;
+    ship->pitch_thrust = clamp((target_pitch_rate-ship->pitch_rate)/max_pitch_rate,-1,1);
+    float pitch_angle = angular_step(&ship->pitch_rate,target_pitch_rate,4.0f,5.5f,dt);
+    ship->elevator = approach(ship->elevator,climb*0.42f,1-expf(-12*dt));
+    if (yaw_angle || pitch_angle || roll_angle)
+        turn_ship(ship,yaw_angle,pitch_angle,roll_angle);
     ship->aileron = approach(ship->aileron,roll*0.49f,1-expf(-8*dt));
     float cap = boost ? 310.0f : 125.0f;
     if (brake) ship->speed = copysignf(fmaxf(0,fabsf(ship->speed)-225*dt),ship->speed);
     else if (throttle < 0) ship->speed = fmaxf(-37, ship->speed-75*dt);
     else if (ship->speed > cap) ship->speed = fmaxf(cap,ship->speed-62*dt);
     else if (throttle > 0) ship->speed = fminf(cap, ship->speed+(boost ? 185 : 72)*dt);
-    Vec velocity = mul(orientation(ship).forward,ship->speed);
+    // Carry a little momentum through pitch changes without delaying yaw or throttle.
+    float lag_weight = clamp(fabsf(ship->speed)/125,0,1);
+    float catchup = -expm1f(-9*dt);
+    float lag_target = dt > 0 ? pitch_angle*lag_weight/(9*dt) : 0;
+    ship->pitch_lag = approach(ship->pitch_lag,lag_target,catchup);
+    Camera pose = orientation(ship);
+    Vec direction = sub(mul(pose.forward,cosf(ship->pitch_lag)),
+                        mul(pose.up,sinf(ship->pitch_lag)));
+    Vec velocity = mul(direction,ship->speed);
     Vec next = add(ship->pos,mul(velocity,dt));
     Vec old_position = next;
     rebase(&next);
@@ -2835,7 +2883,7 @@ static void draw_flight_hud(const Ship *ship, float flame)
     snprintf(score,sizeof score,"%03u",ship->rescued);
     instrument_text(panel_x+6,panel_y-14,1,"RESCUED",dim);
     instrument_text(panel_x+61,panel_y-14,1,score,readout);
-    if (fabsf(ship->yaw_thrust) > 0.03f)
+    if (fmaxf(fabsf(ship->yaw_thrust),fabsf(ship->pitch_thrust)) > 0.03f)
         instrument_text(panel_x+99,panel_y-14,1,"RCS",0xff80dce5);
     instrument_text(panel_x+6,panel_y+9,1,"SPD",dim);
     char speed[8], attitude[32], heading[12];
@@ -3239,8 +3287,7 @@ static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
     }
     draw_flight_scene(ship,cam,time);
     Camera pose = orientation(ship);
-    draw_fighter(cam,pose,ship->aileron,flame,time,
-                 ship->transit > 0 ? 0 : ship->yaw_thrust,ship->yaw_commanded);
+    draw_fighter(cam,pose,ship->aileron,flame,time,ship->transit > 0 ? NULL : ship);
     if (ship->transit > 0) {
         draw_transit(ship,transit_blend);
         return;
@@ -3292,8 +3339,8 @@ static void update_title(SDL_Window *window, const Ship *ship, const Audio *audi
 static bool smoke_test(const Audio *audio)
 {
     for (int direction = -1; direction <= 1; direction += 2) {
-        Ship loop = {0};
-        const float step = 2*pi/(1.30f*240);
+        Ship loop = {.pitch_rate = direction*max_pitch_rate};
+        const float step = 2*pi/(max_pitch_rate*240);
         for (int i = 0; i < 240; i++) {
             fly(&loop,0,(float)direction,0,0,false,false,step,i*step);
             if (i == 119 && orientation(&loop).up.y > -0.99f) return false;
@@ -3318,6 +3365,20 @@ static bool smoke_test(const Audio *audio)
         Camera pose = orientation(&rolling);
         if (pose.up.y < 0.999f || pose.forward.z < 0.999f) return false;
     }
+    Ship pitching = {.speed = 100};
+    fly(&pitching,0,1,0,0,false,false,0.1f,0);
+    float nose_rise = orientation(&pitching).forward.y;
+    if (!pitching.pitch_commanded || pitching.pitch_thrust != 1 || pitching.elevator <= 0 ||
+        pitching.pitch_rate <= 0 || pitching.pitch_rate >= max_pitch_rate ||
+        pitching.pos.y <= 0 || pitching.pos.y >= nose_rise*10) return false;
+    fly(&pitching,0,-1,0,0,false,false,0.03f,0.1f);
+    if (pitching.pitch_rate <= 0 || orientation(&pitching).forward.y <= nose_rise) return false;
+    fly(&pitching,0,0,0,0,false,false,0.1f,0.13f);
+    if (pitching.pitch_rate != 0 || pitching.pitch_commanded || pitching.pitch_thrust >= 0) return false;
+    float lag = pitching.pitch_lag;
+    fly(&pitching,0,0,0,0,false,false,0.1f,0.23f);
+    if (pitching.pitch_lag >= lag) return false;
+
     Ship yawing = {0};
     fly(&yawing,1,0,1,0,false,false,0.1f,0);
     if (!yawing.yaw_commanded || yawing.yaw_thrust != 1 || orientation(&yawing).forward.x <= 0 ||
@@ -3954,7 +4015,7 @@ int main(int argc, char **argv)
             if (was_in_transit || ship.transit > 0) chase = (ChaseMotion){0};
             else if (!ship.dead && dt > 0) {
                 float acceleration = (ship.speed-previous_speed)/dt;
-                advance_chase_motion(&chase,&ship,ship.yaw_rate/max_yaw_rate,climb,acceleration,dt);
+                advance_chase_motion(&chase,&ship,ship.yaw_rate/max_yaw_rate,ship.pitch_rate/max_pitch_rate,acceleration,dt);
             }
             float widening = 0.045f*clamp(chase.offset.z/1.8f,0,1);
             focal = HEIGHT*(269.3333f/360)/(1+widening);
