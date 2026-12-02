@@ -28,7 +28,11 @@ Game sources are in `src/`, and shared assets are in `assets/`.
 
 | Input | Action |
 | --- | --- |
-| WASD | Pitch and steer |
+| Z / S | Pitch up / down in Stellar (AZERTY) |
+| W / S | Pitch up / down in the original |
+| Q / D | Yaw left / right using RCS in Stellar |
+| A / E | Roll left / right in Stellar |
+| A / D | Steer left / right in the original |
 | Up / Down | Forward / reverse thrust |
 | Shift | Boost |
 | Space | Brake |

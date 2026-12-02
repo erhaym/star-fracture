@@ -19,6 +19,7 @@ static const uint32_t void_color = 0xff030408;
 
 typedef struct { float x, y, z; } Vec;
 typedef struct { Vec eye, right, up, forward; } Camera;
+typedef struct { Vec offset, velocity; } ChaseMotion;
 typedef struct { float x, y, inv_z; } Screen;
 typedef struct { Vec center; float radius; const char *name; uint32_t colors[4]; } Planet;
 typedef struct { Vec offset; float span; uint32_t color; } Star;
@@ -34,7 +35,10 @@ enum { ASTRONAUT_SLOTS = 4 };
 typedef struct { Vec pos, velocity; float remaining, spin; } Astronaut;
 typedef struct {
     Vec pos;
-    float yaw, pitch, speed, bank;
+    Vec forward, right;
+    float yaw_rate, yaw_thrust;
+    bool yaw_commanded;
+    float speed, aileron;
     bool dead;
     float crash_time;
     Vec crash_normal, crash_velocity;
@@ -703,10 +707,27 @@ static void init_space(void)
 
 static Camera orientation(const Ship *ship)
 {
-    float yaw = ship->yaw, pitch = ship->pitch;
-    Vec forward = {sinf(yaw)*cosf(pitch), sinf(pitch), cosf(yaw)*cosf(pitch)};
-    Vec right = {cosf(yaw), 0, -sinf(yaw)};
-    return (Camera){ship->pos, right, cross(forward, right), forward};
+    if (dot(ship->forward,ship->forward) == 0)
+        return (Camera){ship->pos,{1,0,0},{0,1,0},{0,0,1}};
+    return (Camera){ship->pos,ship->right,cross(ship->forward,ship->right),ship->forward};
+}
+
+static void rotate_axes(Vec *first, Vec *second, float angle)
+{
+    float cosine = cosf(angle), sine = sinf(angle);
+    Vec original = *first;
+    *first = add(mul(original,cosine),mul(*second,sine));
+    *second = sub(mul(*second,cosine),mul(original,sine));
+}
+
+static void turn_ship(Ship *ship, float yaw, float pitch, float roll)
+{
+    Camera pose = orientation(ship);
+    rotate_axes(&pose.forward,&pose.right,yaw);
+    rotate_axes(&pose.forward,&pose.up,pitch);
+    rotate_axes(&pose.right,&pose.up,roll);
+    ship->forward = unit(pose.forward);
+    ship->right = unit(cross(pose.up,ship->forward));
 }
 
 static Vec camera_point(Camera c, Vec p)
@@ -1517,12 +1538,45 @@ static void draw_spacefighter_wing(Camera cam, Camera pose, int side, float bank
     }
 }
 
-static void draw_spacefighter(Camera cam, Camera pose, float bank, float flame, float time)
+static Vec rcs_ring(Vec port, int side, float offset, float radius, float angle)
 {
-    float cs = cosf(bank), sn = sinf(bank);
-    Vec right = pose.right;
-    pose.right = add(mul(right,cs),mul(pose.up,sn));
-    pose.up = sub(mul(pose.up,cs),mul(right,sn));
+    return add(port,(Vec){side*offset,radius*cosf(angle),radius*sinf(angle)});
+}
+
+static void draw_rcs(Camera cam, Camera pose, float yaw, bool commanded, float time)
+{
+    // Mount the aft pair outboard on the wings, clear of the main engine nacelles.
+    const Vec ports[] = {{0.93f,0.17f,2.77f},{3.66f,0.26f,-1.89f}};
+    for (int i = 0; i < 2; i++) {
+        for (int side = -1; side <= 1; side += 2) {
+            Vec port = ports[i];
+            port.x *= side;
+            bool firing = fabsf(yaw) > 0.03f && side*(i == 0 ? -yaw : yaw) > 0;
+            Vec chamber = model_point(pose,add(port,(Vec){side*0.10f,0,0}));
+            Vec tip = model_point(pose,add(port,
+                (Vec){side*(0.30f+fabsf(yaw)*(0.55f+0.09f*sinf(time*53+i))),0,0}));
+            for (int face = 0; face < 8; face++) {
+                float a = face*pi/4, b = (face+1)*pi/4;
+                Vec rim_a = rcs_ring(port,side,0.24f,0.16f,a);
+                Vec rim_b = rcs_ring(port,side,0.24f,0.16f,b);
+                Vec mouth_a = rcs_ring(port,side,0.24f,0.11f,a);
+                Vec mouth_b = rcs_ring(port,side,0.24f,0.11f,b);
+                aircraft_quad(cam,pose,rcs_ring(port,side,-0.18f,0.20f,a),
+                              rcs_ring(port,side,-0.18f,0.20f,b),rim_b,rim_a,0x899aa3);
+                aircraft_quad(cam,pose,rim_a,rim_b,mouth_b,mouth_a,0xd3dad8);
+                Vec outer_a = model_point(pose,mouth_a), outer_b = model_point(pose,mouth_b);
+                uint32_t core = firing ? mix_color(0x272b30,0xffffff,fabsf(yaw)) : 0xff191f27;
+                triangle(cam,outer_a,outer_b,chamber,core);
+                if (firing && commanded)
+                    triangle(cam,outer_a,outer_b,tip,face%2 ? 0xffe6e9ed : 0xffffffff);
+            }
+        }
+    }
+}
+
+static void draw_fighter(Camera cam, Camera pose, float bank, float flame, float time,
+                         float yaw_thrust, bool yaw_commanded)
+{
     draw_fighter_fuselage(cam,pose);
     draw_fighter_intake(cam,pose);
     draw_fighter_canopy(cam,pose);
@@ -1531,6 +1585,13 @@ static void draw_spacefighter(Camera cam, Camera pose, float bank, float flame, 
     draw_fighter_booster(cam,pose,-1.69f,flame,time);
     draw_fighter_booster(cam,pose,1.69f,flame,time);
     draw_fighter_exhaust(cam,pose,flame,time);
+    draw_rcs(cam,pose,yaw_thrust,yaw_commanded,time);
+}
+
+static void draw_spacefighter(Camera cam, Camera pose, float bank, float flame, float time)
+{
+    rotate_axes(&pose.right,&pose.up,bank);
+    draw_fighter(cam,pose,bank,flame,time,0,false);
 }
 
 static void draw_box(Camera cam, Vec center, Vec x, Vec y, Vec z, uint32_t color)
@@ -1885,8 +1946,7 @@ static bool fire_missile(Ship *ship, Vec aim)
         if (missile->state != MISSILE_FREE) continue;
         Camera pose = orientation(ship);
         float side = ship->missiles_used%2 ? 2.85f : -2.85f;
-        Vec right = add(mul(pose.right,cosf(ship->bank)),mul(pose.up,sinf(ship->bank)));
-        Vec origin = add(ship->pos,add(mul(right,side),mul(pose.up,-0.52f)));
+        Vec origin = add(ship->pos,add(mul(pose.right,side),mul(pose.up,-0.52f)));
         Vec launch = add(origin,mul(pose.forward,1.65f));
         Vec direction = unit(sub(aim,launch));
         *missile = (Missile){launch,mul(direction,790+ship->speed),0,MISSILE_FLYING};
@@ -2131,11 +2191,12 @@ static void advance_transit(Ship *ship, float dt, float time)
         ship->encounter_timer = 4;
         ship->rescue_timer = 2;
         ship->speed = fmaxf(72,ship->speed);
+        ship->yaw_rate = ship->yaw_thrust = 0;
     }
     if (ship->transit >= transit_duration) ship->transit = 0;
 }
 
-static void fly(Ship *ship, float steer, float climb, int throttle, bool boost,
+static void fly(Ship *ship, float steer, float climb, float roll, int throttle, bool boost,
                 bool brake, float dt, float time)
 {
     if (ship->transit > 0) {
@@ -2147,15 +2208,22 @@ static void fly(Ship *ship, float steer, float climb, int throttle, bool boost,
         ship->crash_time = fminf(4.0f,ship->crash_time+dt);
         return;
     }
-    ship->yaw = remainderf(ship->yaw + steer*1.52f*dt, 2*pi);
-    ship->pitch = remainderf(ship->pitch+climb*1.30f*dt,2*pi);
-    ship->bank = approach(ship->bank, -steer*0.49f, 1-expf(-8*dt));
+    const float max_yaw_rate = 1.52f;
+    ship->yaw_commanded = steer != 0;
+    float target_yaw_rate = steer*max_yaw_rate;
+    ship->yaw_thrust = clamp((target_yaw_rate-ship->yaw_rate)/max_yaw_rate,-1,1);
+    ship->yaw_rate = approach(ship->yaw_rate,target_yaw_rate,1-expf(-12*dt));
+    if (fabsf(ship->yaw_rate) < 0.001f) ship->yaw_rate = 0;
+    if (ship->yaw_rate || climb || roll)
+        turn_ship(ship,ship->yaw_rate*dt,climb*1.30f*dt,roll*2.35f*dt);
+    ship->aileron = approach(ship->aileron,roll*0.49f,1-expf(-8*dt));
     float cap = boost ? 310.0f : 125.0f;
     if (brake) ship->speed = copysignf(fmaxf(0,fabsf(ship->speed)-225*dt),ship->speed);
     else if (throttle < 0) ship->speed = fmaxf(-37, ship->speed-75*dt);
     else if (ship->speed > cap) ship->speed = fmaxf(cap,ship->speed-62*dt);
     else if (throttle > 0) ship->speed = fminf(cap, ship->speed+(boost ? 185 : 72)*dt);
-    Vec next = add(ship->pos, mul(orientation(ship).forward, ship->speed*dt));
+    Vec velocity = mul(orientation(ship).forward,ship->speed);
+    Vec next = add(ship->pos,mul(velocity,dt));
     Vec old_position = next;
     rebase(&next);
     Vec shift = sub(next,old_position);
@@ -2179,7 +2247,7 @@ static void fly(Ship *ship, float steer, float climb, int throttle, bool boost,
     }
     Vec wall_normal;
     if (hangar_distance(next,&wall_normal) < 5) {
-        ship->crash_velocity = mul(orientation(ship).forward,ship->speed);
+        ship->crash_velocity = velocity;
         ship->crash_normal = wall_normal;
         ship->pos = next;
         ship->speed = 0;
@@ -2189,7 +2257,7 @@ static void fly(Ship *ship, float steer, float climb, int throttle, bool boost,
     for (size_t i = 0; i < body_count; i++) {
         const Body *body = &bodies[i];
         if (body_distance(body,next,time) >= 8) continue;
-        ship->crash_velocity = mul(orientation(ship).forward,ship->speed);
+        ship->crash_velocity = velocity;
         ship->crash_normal = unit(sub(next,body->planet.center));
         if (dot(ship->crash_normal,ship->crash_normal) < 0.1f)
             ship->crash_normal = mul(orientation(ship).forward,-1);
@@ -2206,11 +2274,39 @@ static void fly(Ship *ship, float steer, float climb, int throttle, bool boost,
     record_speed(ship,dt);
 }
 
+static bool visor_active;
+static int visor_lift[MENU_WIDTH], visor_inset[MENU_HEIGHT];
+
+static int visor_pixel(int x, int y)
+{
+    // Bend the HUD in two discrete shears so small bitmap glyphs keep every pixel.
+    y -= visor_lift[x];
+    int inset = visor_inset[y];
+    x += x < WIDTH/2 ? inset : -inset;
+    return y*WIDTH+x;
+}
+
+static void prepare_visor(void)
+{
+    static int visor_width, visor_height;
+    if (WIDTH == visor_width && HEIGHT == visor_height) return;
+    visor_width = WIDTH;
+    visor_height = HEIGHT;
+    for (int x = 0; x < WIDTH; x++) {
+        float edge = 2.0f*x/WIDTH-1;
+        visor_lift[x] = (int)lroundf(HEIGHT*0.032f*edge*edge);
+    }
+    for (int y = 0; y < HEIGHT; y++) {
+        float edge = 2.0f*y/HEIGHT-1;
+        visor_inset[y] = (int)lroundf(HEIGHT*0.018f*edge*edge);
+    }
+}
+
 static void rect(int x, int y, int w, int h, uint32_t color)
 {
     for (int j = y; j < y+h; j++)
         for (int i = x; i < x+w; i++)
-            pixels[j*WIDTH+i] = color;
+            pixels[visor_active ? visor_pixel(i,j) : j*WIDTH+i] = color;
 }
 
 static void draw_explosion(Camera cam, Vec center, float age)
@@ -2632,7 +2728,7 @@ static void hud_shade(int x, int y, int w, int h, uint32_t color, float alpha)
 {
     for (int j = y; j < y+h; j++)
         for (int i = x; i < x+w; i++) {
-            int index = j*WIDTH+i;
+            int index = visor_active ? visor_pixel(i,j) : j*WIDTH+i;
             pixels[index] = mix_color(pixels[index],color,alpha);
         }
 }
@@ -2658,19 +2754,20 @@ static void draw_artificial_horizon(int cx, int cy, const Ship *ship)
     const int radius = 24;
     const uint32_t sky = 0xff24475e, ground = 0xff614b3c;
     const uint32_t aircraft = 0xfff0cc92;
-    float roll_x = sinf(ship->bank), roll_y = cosf(ship->bank);
-    float pitch = sinf(ship->pitch), upright = cosf(ship->pitch);
+    Camera pose = orientation(ship);
+    float roll_x = pose.right.y, roll_y = pose.up.y;
+    float horizon_length = fmaxf(hypotf(roll_x,roll_y),0.001f);
     for (int y = -radius; y <= radius; y++) {
         for (int x = -radius; x <= radius; x++) {
             int distance = x*x+y*y;
             if (distance > radius*radius) continue;
             float u = (float)x/radius, v = -(float)y/radius;
             float ray_z = 0.88f;
-            float altitude = (upright*(u*roll_x+v*roll_y)+pitch*ray_z)/
+            float altitude = (u*roll_x+v*roll_y+pose.forward.y*ray_z)/
                              sqrtf(u*u+v*v+ray_z*ray_z);
             uint32_t color = altitude >= 0 ? sky : ground;
             float line = 1-smoothstep(fabsf(altitude)*34);
-            float across = fabsf(u*roll_y-v*roll_x);
+            float across = fabsf(u*roll_y-v*roll_x)/horizon_length;
             if (across < 0.40f) {
                 for (int mark = 1; mark <= 3; mark++) {
                     if (across > (mark%2 ? 0.25f : 0.39f)) continue;
@@ -2681,7 +2778,7 @@ static void draw_artificial_horizon(int cx, int cy, const Ship *ship)
             }
             color = mix_color(color,0xd3e0df,line);
             if (distance >= (radius-1)*(radius-1)) color = 0xff638592;
-            pixels[(cy+y)*WIDTH+cx+x] = color;
+            pixels[visor_active ? visor_pixel(cx+x,cy+y) : (cy+y)*WIDTH+cx+x] = color;
         }
     }
     rect(cx-14,cy,9,1,aircraft);
@@ -2726,14 +2823,18 @@ static void draw_flight_hud(const Ship *ship, float flame)
     snprintf(score,sizeof score,"%03u",ship->rescued);
     instrument_text(panel_x+6,panel_y-14,1,"RESCUED",dim);
     instrument_text(panel_x+61,panel_y-14,1,score,readout);
+    if (fabsf(ship->yaw_thrust) > 0.03f)
+        instrument_text(panel_x+99,panel_y-14,1,"RCS",0xff80dce5);
     instrument_text(panel_x+6,panel_y+9,1,"SPD",dim);
     char speed[8], attitude[32], heading[12];
     snprintf(speed,sizeof speed,"%+04d",(int)lroundf(ship->speed));
     instrument_text(panel_x+24,panel_y+6,2,speed,readout);
     instrument_text(panel_x+65,panel_y+10,1,"U/S",dim);
     draw_speed_history(panel_x+85,panel_y+5,ship);
+    Camera pose = orientation(ship);
     snprintf(attitude,sizeof attitude,"PITCH %+03d  ROLL %+03d",
-             (int)lroundf(ship->pitch*(180/pi)),(int)lroundf(-ship->bank*(180/pi)));
+             (int)lroundf(asinf(clamp(pose.forward.y,-1,1))*(180/pi)),
+             (int)lroundf(-atan2f(pose.right.y,pose.up.y)*(180/pi)));
     instrument_text(panel_x+6,panel_y+25,1,attitude,readout);
 
     bool boosting = flame > 1;
@@ -2763,20 +2864,37 @@ static void draw_flight_hud(const Ship *ship, float flame)
     const int horizon_x = WIDTH-49, horizon_y = HEIGHT-52;
     hud_frame(horizon_x-37,horizon_y-37,75,78);
     draw_artificial_horizon(horizon_x,horizon_y,ship);
-    snprintf(heading,sizeof heading,"HDG %03d",heading_degrees(ship->yaw));
+    snprintf(heading,sizeof heading,"HDG %03d",heading_degrees(atan2f(pose.forward.x,pose.forward.z)));
     instrument_text(horizon_x-17,horizon_y+34,1,heading,readout);
 }
 
-static Camera flight_camera(const Ship *ship, float time, float orbit, float elevation)
+static void advance_chase_motion(ChaseMotion *motion, const Ship *ship,
+                                 float steer, float climb, float acceleration, float dt)
+{
+    float travel = clamp(ship->speed/90,-0.4f,1);
+    Vec target = {-steer*travel*2.0f, -climb*travel*1.35f,
+                  clamp(acceleration/185,-0.65f,1)*1.8f};
+    // Exact critically damped spring step for a constant target over this frame.
+    const float frequency = 9;
+    float decay = expf(-frequency*dt);
+    Vec error = sub(motion->offset,target);
+    Vec slope = add(motion->velocity,mul(error,frequency));
+    motion->offset = add(target,mul(add(error,mul(slope,dt)),decay));
+    motion->velocity = mul(sub(motion->velocity,mul(slope,frequency*dt)),decay);
+}
+
+static Camera chase_camera(const Ship *ship, float time, float orbit, float elevation,
+                           Vec motion)
 {
     Camera pose = orientation(ship);
     Camera cam = pose;
     float angle = clamp(0.316f+elevation,-1.25f,1.25f);
-    const float chase_distance = 18.5f;
+    float chase_distance = 18.5f+motion.z;
     float horizontal = chase_distance*cosf(angle);
     Vec around = add(mul(pose.forward,-horizontal*cosf(orbit)),
                      mul(pose.right,horizontal*sinf(orbit)));
     Vec camera_offset = add(around,mul(pose.up,chase_distance*sinf(angle)));
+    camera_offset = add(camera_offset,add(mul(pose.right,motion.x),mul(pose.up,motion.y)));
     Vec desired = add(cam.eye,camera_offset);
     while (hangar_distance(desired,NULL) < 2 && length(camera_offset) > 0.01f) {
         camera_offset = mul(camera_offset,0.5f);
@@ -2791,9 +2909,15 @@ static Camera flight_camera(const Ship *ship, float time, float orbit, float ele
     cam.eye = desired;
     Vec focus = add(pose.eye,add(mul(pose.forward,2.0f),mul(pose.up,3.8f)));
     cam.forward = unit(sub(focus,cam.eye));
-    cam.right = unit(cross(pose.up,cam.forward));
+    Vec camera_up = add(pose.up,mul(pose.right,motion.x*0.026f));
+    cam.right = unit(cross(camera_up,cam.forward));
     cam.up = cross(cam.forward,cam.right);
     return cam;
+}
+
+static Camera flight_camera(const Ship *ship, float time, float orbit, float elevation)
+{
+    return chase_camera(ship,time,orbit,elevation,(Vec){0});
 }
 
 static Vec crosshair_target(const Ship *ship, Camera cam, float time)
@@ -3102,7 +3226,9 @@ static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
         }
     }
     draw_flight_scene(ship,cam,time);
-    draw_spacefighter(cam,orientation(ship),ship->bank,flame,time);
+    Camera pose = orientation(ship);
+    draw_fighter(cam,pose,ship->aileron,flame,time,
+                 ship->transit > 0 ? 0 : ship->yaw_thrust,ship->yaw_commanded);
     if (ship->transit > 0) {
         draw_transit(ship,transit_blend);
         return;
@@ -3113,7 +3239,10 @@ static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
     rect(WIDTH/2+6,HEIGHT/2,4,1,dim);
     rect(WIDTH/2,HEIGHT/2-9,1,4,dim);
     rect(WIDTH/2,HEIGHT/2+6,1,4,dim);
+    prepare_visor();
+    visor_active = true;
     draw_flight_hud(ship,flame);
+    visor_active = false;
 }
 
 static void update_title(SDL_Window *window, const Ship *ship, const Audio *audio, float time)
@@ -3142,7 +3271,7 @@ static void update_title(SDL_Window *window, const Ship *ship, const Audio *audi
                   length(sub(ship->pos,portal)));
     char title[270];
     snprintf(title,sizeof title,
-             GAME_TITLE "  |  %s%s  |  %+.0f u/s  |  %s  |  WASD steer / Shift boost / R reset / F radio %s",
+             GAME_TITLE "  |  %s%s  |  %+.0f u/s  |  %s  |  Z S pitch / Q D yaw / A E roll / Shift boost / R reset / F radio %s",
              red_dimension ? "Red dimension" : "Default dimension",navigation,
              ship->speed,target,audio->radio.enabled ? "on" : "off");
     SDL_SetWindowTitle(window,title);
@@ -3154,12 +3283,36 @@ static bool smoke_test(const Audio *audio)
         Ship loop = {0};
         const float step = 2*pi/(1.30f*240);
         for (int i = 0; i < 240; i++) {
-            fly(&loop,0,(float)direction,0,false,false,step,i*step);
+            fly(&loop,0,(float)direction,0,0,false,false,step,i*step);
             if (i == 119 && orientation(&loop).up.y > -0.99f) return false;
         }
         if (loop.dead || orientation(&loop).forward.z < 0.999f ||
             orientation(&loop).up.y < 0.999f) return false;
     }
+    for (int direction = -1; direction <= 1; direction += 2) {
+        Ship rolling = {0};
+        const float step = 2*pi/(2.35f*240);
+        for (int i = 0; i < 240; i++) {
+            fly(&rolling,0,0,(float)direction,0,false,false,step,i*step);
+            Camera pose = orientation(&rolling);
+            if (i == 59 && pose.right.y*direction < 0.999f) return false;
+            if (i == 119) {
+                if (pose.up.y > -0.999f) return false;
+                Ship inverted = rolling;
+                fly(&inverted,0,1,0,0,false,false,step,i*step);
+                if (orientation(&inverted).forward.y >= 0) return false;
+            }
+        }
+        Camera pose = orientation(&rolling);
+        if (pose.up.y < 0.999f || pose.forward.z < 0.999f) return false;
+    }
+    Ship yawing = {0};
+    fly(&yawing,1,0,0,0,false,false,0.1f,0);
+    if (!yawing.yaw_commanded || yawing.yaw_thrust != 1 || orientation(&yawing).forward.x <= 0 ||
+        length(yawing.pos) > 0) return false;
+    fly(&yawing,0,0,0,0,false,false,0.1f,0.1f);
+    if (yawing.yaw_commanded || yawing.yaw_thrust >= 0 || yawing.yaw_rate >= 0.5f) return false;
+
     if (hangar_distance((Vec){0,0,0},NULL) < 5 ||
         hangar_distance((Vec){52,0,20},NULL) != 0 ||
         hangar_distance((Vec){0,0,85},NULL) < 5) return false;
@@ -3198,10 +3351,11 @@ static bool smoke_test(const Audio *audio)
     Ship attitude = {0};
     draw_artificial_horizon(100,100,&attitude);
     if (pixels[84*WIDTH+112] != 0xff24475e) return false;
-    attitude.pitch = pi;
+    turn_ship(&attitude,0,0,pi);
     draw_artificial_horizon(100,100,&attitude);
     if (pixels[84*WIDTH+112] != 0xff614b3c) return false;
-    Ship turning = {.yaw = pi/2, .pitch = 0.21f, .bank = -0.35f, .speed = 205};
+    Ship turning = {.speed = 205};
+    turn_ship(&turning,pi/2,0.21f,-0.35f);
     record_speed(&turning,0.10f);
     if (turning.next_sample != 0) return false;
     record_speed(&turning,0.10f);
@@ -3314,10 +3468,10 @@ static bool smoke_test(const Audio *audio)
     for (size_t i = 0; i < body_count; i++) kinds |= 1u << bodies[i].type;
     if (kinds != (1u << EMPTY)-1) return false;
 
-    loadout = (Ship){.pos = {CHUNK_SIZE*0.5f-1,0,0}, .yaw = pi/2, .speed = 125};
+    loadout = (Ship){.pos = {CHUNK_SIZE*0.5f-1,0,0}, .forward = {1,0,0}, .right = {0,0,-1}, .speed = 125};
     if (!fire_missile(&loadout,forward_aim)) return false;
     float old_missile_x = loadout.missiles[0].pos.x;
-    fly(&loadout,0,0,0,false,false,0.032f,0);
+    fly(&loadout,0,0,0,0,false,false,0.032f,0);
     if (origin.x != 1 || fabsf(loadout.pos.x-(-CHUNK_SIZE*0.5f+3)) > 0.01f ||
         loadout.missiles[0].pos.x != old_missile_x-CHUNK_SIZE) return false;
     for (int i = 0; i < CHUNK_COUNT; i++)
@@ -3366,7 +3520,7 @@ static bool smoke_test(const Audio *audio)
         fabsf(length(sub(loadout.missiles[0].pos,target))-radius) > 0.03f) return false;
 
     Ship ship = {.pos = add(bodies[meteorite].planet.center,(Vec){0,0,1})};
-    fly(&ship,0,0,0,false,false,1.0f/120,2);
+    fly(&ship,0,0,0,0,false,false,1.0f/120,2);
     if (!ship.dead) return false;
     origin = home;
     stream_chunks();
@@ -3380,15 +3534,14 @@ static bool smoke_test(const Audio *audio)
     if (distant_geometry <= 100) return false;
 
     Vec approach = unit(portal_home);
-    ship.yaw = atan2f(approach.x,approach.z);
-    ship.pitch = asinf(approach.y);
+    turn_ship(&ship,atan2f(approach.x,approach.z),asinf(approach.y),0);
     ship.shutdowns = 3;
     ship.rescued = 2;
     ship.missiles_used = 2;
     bool entered = false;
     for (int frame = 0; frame < 360; frame++) {
         float clock = frame/60.0f;
-        fly(&ship,0,0,1,true,false,1.0f/60,clock);
+        fly(&ship,0,0,0,1,true,false,1.0f/60,clock);
         entered |= ship.transit > 0;
         if (red_dimension && ship.transit == 0) break;
     }
@@ -3408,10 +3561,9 @@ static bool smoke_test(const Audio *audio)
         rim_pixels += depth[i] > 0 && pixels[i] == 0xff49c9a8;
     if (rim_pixels < 10) return false;
 
-    ship.yaw = remainderf(ship.yaw+pi,2*pi);
-    ship.pitch = -ship.pitch;
+    turn_ship(&ship,pi,0,0);
     for (int frame = 0; frame < 240; frame++) {
-        fly(&ship,0,0,1,true,false,1.0f/60,6+frame/60.0f);
+        fly(&ship,0,0,0,1,true,false,1.0f/60,6+frame/60.0f);
         if (!red_dimension && ship.transit == 0) break;
     }
     return !ship.dead && !red_dimension && ship.transit == 0 &&
@@ -3702,9 +3854,10 @@ int main(int argc, char **argv)
         update_bodies(0);
         bool return_to_menu = false;
         Ship ship = {.encounter_seed = (uint32_t)SDL_GetPerformanceCounter()};
+        ChaseMotion chase = {0};
         bool running = true;
         Uint64 previous = SDL_GetPerformanceCounter();
-        float time = 0, next_title = 0, orbit = 0, mouse_orbit = 0, elevation = 0;
+        float time = 0, next_title = 0, mouse_orbit = 0, elevation = 0;
         float fps_seconds = 0;
         int fps_frames = 0, fps = 0;
         if (!test) SDL_SetRelativeMouseMode(SDL_TRUE);
@@ -3734,7 +3887,7 @@ int main(int argc, char **argv)
                     }
                     if (event.key.keysym.sym == SDLK_TAB)
                         SDL_SetRelativeMouseMode(SDL_GetRelativeMouseMode() ? SDL_FALSE : SDL_TRUE);
-                    if (event.key.keysym.sym == SDLK_c) mouse_orbit = elevation = orbit = 0;
+                    if (event.key.keysym.sym == SDLK_c) mouse_orbit = elevation = 0;
                     if (event.key.keysym.sym == SDLK_f && audio.radio.voice) {
                         audio.radio.enabled = !audio.radio.enabled;
                         if (audio.radio.enabled) audio.radio.next = audio.samples+AUDIO_RATE/4;
@@ -3745,7 +3898,8 @@ int main(int argc, char **argv)
                         set_dimension(false);
                         origin = (ChunkCoord){0};
                         stream_chunks();
-                        mouse_orbit = elevation = orbit = 0;
+                        mouse_orbit = elevation = 0;
+                        chase = (ChaseMotion){0};
                         audio.restart = AUDIO_RATE/5;
                         audio.impact = 0;
                         audio.missile_launch = audio.missile_hit = 0;
@@ -3760,20 +3914,27 @@ int main(int argc, char **argv)
             previous = now;
             time += dt;
             const Uint8 *keys = SDL_GetKeyboardState(NULL);
-            float steer = keys[SDL_SCANCODE_D]-keys[SDL_SCANCODE_A];
-            float climb = keys[SDL_SCANCODE_W]-keys[SDL_SCANCODE_S];
+            float steer = keys[SDL_GetScancodeFromKey(SDLK_d)]-keys[SDL_GetScancodeFromKey(SDLK_q)];
+            float climb = keys[SDL_GetScancodeFromKey(SDLK_z)]-keys[SDL_GetScancodeFromKey(SDLK_s)];
+            float roll = keys[SDL_GetScancodeFromKey(SDLK_a)]-keys[SDL_GetScancodeFromKey(SDLK_e)];
             bool boost = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
             int throttle = (keys[SDL_SCANCODE_UP] || boost)-keys[SDL_SCANCODE_DOWN];
             bool brake = keys[SDL_SCANCODE_SPACE];
             bool was_dead = ship.dead;
-            fly(&ship,steer,climb,throttle,boost,brake,dt,time);
+            bool was_in_transit = ship.transit > 0;
+            float previous_speed = ship.speed;
+            fly(&ship,steer,climb,roll,throttle,boost,brake,dt,time);
             if (ship.dead && !was_dead) audio.impact = AUDIO_RATE/2;
             if (ship.transit <= 0) advance_enemies(&ship,dt,time);
             if (advance_astronauts(&ship,dt,time)) audio.rescue = AUDIO_RATE/4;
-            float orbit_input = keys[SDL_SCANCODE_E]-keys[SDL_SCANCODE_Q];
-            if (orbit_input != 0) orbit = remainderf(orbit+orbit_input*2.1f*dt,2*pi);
-            else orbit = approach(orbit,0,1-expf(-5.0f*dt));
-            Camera camera = flight_camera(&ship,time,mouse_orbit+orbit,elevation);
+            if (was_in_transit || ship.transit > 0) chase = (ChaseMotion){0};
+            else if (!ship.dead && dt > 0) {
+                float acceleration = (ship.speed-previous_speed)/dt;
+                advance_chase_motion(&chase,&ship,steer,climb,acceleration,dt);
+            }
+            float widening = 0.045f*clamp(chase.offset.z/1.8f,0,1);
+            focal = HEIGHT*(269.3333f/360)/(1+widening);
+            Camera camera = chase_camera(&ship,time,mouse_orbit,elevation,chase.offset);
             if (ship.transit <= 0) {
                 Vec aim = crosshair_target(&ship,camera,time);
                 if (advance_missiles(&ship,dt,time,aim)) audio.missile_hit = AUDIO_RATE/4;
