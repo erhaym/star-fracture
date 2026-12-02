@@ -34,6 +34,7 @@ typedef struct {
     float yaw, pitch, speed, bank;
     bool dead;
     float crash_time;
+    Vec crash_normal, crash_velocity;
     float speed_history[SPEED_SAMPLES], sample_clock;
     unsigned next_sample;
     Missile missiles[MISSILE_SLOTS];
@@ -2101,6 +2102,10 @@ static void fly(Ship *ship, float steer, float climb, int throttle, bool boost,
     for (size_t i = 0; i < body_count; i++) {
         const Body *body = &bodies[i];
         if (body_distance(body,next,time) >= 8) continue;
+        ship->crash_velocity = mul(orientation(ship).forward,ship->speed);
+        ship->crash_normal = unit(sub(next,body->planet.center));
+        if (dot(ship->crash_normal,ship->crash_normal) < 0.1f)
+            ship->crash_normal = mul(orientation(ship).forward,-1);
         if (body->type != DERELICT) {
             Vec center = body->planet.center;
             Vec radial = sub(next,center);
@@ -2137,6 +2142,76 @@ static void draw_explosion(Camera cam, Vec center, float age)
         Vec b = add(mul(cam.right,-sinf(spin)*size),mul(cam.up,cosf(spin)*size));
         uint32_t color = age < 0.62f ? hot[i%4] : shade(0xb26648,1-age/2);
         triangle(cam,add(chunk,a),add(chunk,b),sub(chunk,mul(a,0.65f)),color);
+    }
+}
+
+static void draw_crash_flash(Camera cam, Vec position, float age, float energy)
+{
+    if (age >= 0.44f) return;
+    Vec view = camera_point(cam,position);
+    if (view.z <= near_plane) return;
+    Screen screen = project(view);
+    float radius = clamp(focal*(4+age*38)*energy*screen.inv_z,1,125);
+    int left = (int)clamp(floorf(screen.x-radius),0,WIDTH-1);
+    int right = (int)clamp(ceilf(screen.x+radius),0,WIDTH-1);
+    int top = (int)clamp(floorf(screen.y-radius),0,HEIGHT-1);
+    int bottom = (int)clamp(ceilf(screen.y+radius),0,HEIGHT-1);
+    float fade = 1-smoothstep(age/0.44f);
+    for (int y = top; y <= bottom; y++) {
+        float dy = (y+0.5f-screen.y)/radius;
+        for (int x = left; x <= right; x++) {
+            int index = y*WIDTH+x;
+            if (depth[index] > screen.inv_z*1.03f) continue;
+            float dx = (x+0.5f-screen.x)/radius;
+            float glow = fmaxf(0,1-dx*dx-dy*dy);
+            float intensity = glow*glow*fade;
+            uint32_t color = mix_color(0xe35420,0xffefd0,glow*glow);
+            pixels[index] = mix_color(pixels[index],color,intensity);
+        }
+    }
+}
+
+static void draw_ship_crash(Camera cam, const Ship *ship)
+{
+    float age = ship->crash_time;
+    if (age >= 3.2f) return;
+    Vec normal = ship->crash_normal;
+    Vec tangential = sub(ship->crash_velocity,mul(normal,dot(ship->crash_velocity,normal)));
+    Vec drift = mul(tangential,0.12f);
+    float energy = 0.78f+clamp(length(ship->crash_velocity)/310,0,1)*0.45f;
+    Vec center = add(ship->pos,mul(normal,-3));
+    draw_crash_flash(cam,center,age,energy);
+    for (unsigned i = 0; i < 80; i++) {
+        uint64_t key = i*UINT64_C(64913)+307;
+        float life = i < 22 ? 1.65f+1.4f*fraction(key) : 0.25f+1.05f*fraction(key);
+        if (age > life) continue;
+        float angle = fraction(key+1)*2*pi, y = 2*fraction(key+2)-1;
+        float horizon = sqrtf(1-y*y);
+        Vec direction = {cosf(angle)*horizon,y,sinf(angle)*horizon};
+        float inward = dot(direction,normal);
+        if (inward < 0) direction = sub(direction,mul(normal,2*inward));
+        Vec velocity = add(drift,mul(direction,energy*(9+fraction(key+3)*(i < 22 ? 31 : 95))));
+        Vec start = add(center,mul(direction,1.3f+2.2f*fraction(key+4)));
+        Vec pos = add(start,mul(velocity,age));
+        if (i < 22) {
+            float spin = angle+age*(4+fraction(key+5)*8);
+            float size = (0.32f+1.25f*fraction(key+6))*
+                         (1-smoothstep((age/life-0.7f)/0.3f));
+            Vec a = mul((Vec){cosf(spin),sinf(spin),0.38f},size);
+            Vec b = mul((Vec){-0.4f*sinf(spin),0.4f*cosf(spin),0.74f},size);
+            Vec tip = add(pos,mul(unit(cross(a,b)),size*0.52f));
+            uint32_t metal = i%3 == 0 ? 0x784c4c : 0x526479;
+            ship_face(cam,add(pos,a),add(pos,b),tip,metal);
+            ship_face(cam,add(pos,b),sub(pos,a),tip,shade(metal,0.71f));
+            ship_face(cam,sub(pos,a),sub(pos,b),tip,metal);
+            ship_face(cam,sub(pos,b),add(pos,a),tip,shade(metal,0.87f));
+        } else {
+            float fade = 1-age/life;
+            Vec tail = add(start,mul(velocity,fmaxf(0,age-0.052f)));
+            Vec side = mul(cam.right,0.07f+fade*0.15f);
+            uint32_t tint = mix_color(0x9b3320,0xffdb9c,fade);
+            triangle(cam,sub(pos,side),add(pos,side),tail,tint);
+        }
     }
 }
 
@@ -2855,10 +2930,11 @@ static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
     draw_astronauts(cam,ship,time);
     draw_missiles(cam,ship);
     if (ship->dead) {
-        draw_explosion(cam,ship->pos,ship->crash_time);
-        if (fmodf(time,0.9f) < 0.58f)
+        draw_ship_crash(cam,ship);
+        if (ship->crash_time >= 0.48f && fmodf(ship->crash_time-0.48f,0.9f) < 0.58f)
             center_text(62,4,"YOU ARE DEAD",0xffff755e);
-        center_text(100,2,"PRESS R TO RESTART",0xffe0d9d4);
+        if (ship->crash_time >= 0.48f)
+            center_text(100,2,"PRESS R TO RESTART",0xffe0d9d4);
         return;
     }
     draw_spacefighter(cam,orientation(ship),ship->bank,flame,time);
