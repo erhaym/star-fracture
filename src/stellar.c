@@ -2148,7 +2148,7 @@ static void fly(Ship *ship, float steer, float climb, int throttle, bool boost,
         return;
     }
     ship->yaw = remainderf(ship->yaw + steer*1.52f*dt, 2*pi);
-    ship->pitch = clamp(ship->pitch + climb*1.30f*dt, -1.49f, 1.49f);
+    ship->pitch = remainderf(ship->pitch+climb*1.30f*dt,2*pi);
     ship->bank = approach(ship->bank, -steer*0.49f, 1-expf(-8*dt));
     float cap = boost ? 310.0f : 125.0f;
     if (brake) ship->speed = copysignf(fmaxf(0,fabsf(ship->speed)-225*dt),ship->speed);
@@ -2663,7 +2663,7 @@ static void draw_compass_globe(int cx, int cy, const Ship *ship)
 {
     const int radius = 20;
     float cs = cosf(ship->yaw), sn = sinf(ship->yaw);
-    float tilt = 0.38f+ship->pitch*0.31f;
+    float tilt = 0.38f+asinf(clamp(sinf(ship->pitch),-1,1))*0.31f;
     float ct = cosf(tilt), st = sinf(tilt);
     for (int y = -radius; y <= radius; y++) {
         for (int x = -radius; x <= radius; x++) {
@@ -3165,6 +3165,16 @@ static void update_title(SDL_Window *window, const Ship *ship, const Audio *audi
 
 static bool smoke_test(const Audio *audio)
 {
+    for (int direction = -1; direction <= 1; direction += 2) {
+        Ship loop = {0};
+        const float step = 2*pi/(1.30f*240);
+        for (int i = 0; i < 240; i++) {
+            fly(&loop,0,(float)direction,0,false,false,step,i*step);
+            if (i == 119 && orientation(&loop).up.y > -0.99f) return false;
+        }
+        if (loop.dead || orientation(&loop).forward.z < 0.999f ||
+            orientation(&loop).up.y < 0.999f) return false;
+    }
     if (hangar_distance((Vec){0,0,0},NULL) < 5 ||
         hangar_distance((Vec){52,0,20},NULL) != 0 ||
         hangar_distance((Vec){0,0,85},NULL) < 5) return false;
