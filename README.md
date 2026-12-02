@@ -36,7 +36,8 @@ Game sources are in `src/`, and shared assets are in `assets/`.
 | C / Tab | Center the camera / toggle cursor capture |
 | Left click / Right click | Fire missiles / reload |
 | F | Toggle the radio |
-| R / Esc | Restart / quit |
+| R | Restart |
+| Esc | Return to welcome screen in Stellar / quit in the original |
 
 ## Headless test
 

@@ -8,11 +8,12 @@
 
 #define GAME_TITLE "Stellar"
 
-enum { MENU_WIDTH = 640, MENU_HEIGHT = 360, MAX_PIXELS = 1280*720,
+enum { MENU_SCALE = 2, MENU_WIDTH = 640*MENU_SCALE, MENU_HEIGHT = 360*MENU_SCALE,
+       MAX_PIXELS = 1280*720,
        LAT = 18, LON = 32, STAR_COUNT = 1600 };
-static int WIDTH = MENU_WIDTH, HEIGHT = MENU_HEIGHT;
+static int WIDTH = 640, HEIGHT = 360;
 static const float pi = 3.14159265359f;
-static float focal = MENU_HEIGHT*(269.3333f/360);
+static float focal = 269.3333f;
 static const float near_plane = 0.35f;
 static const uint32_t void_color = 0xff030408;
 
@@ -2522,30 +2523,31 @@ static void draw_missiles(Camera cam, const Ship *ship)
     }
 }
 
+static const unsigned char hud_glyphs[128][7] = {
+    ['A']={14,17,17,31,17,17,17}, ['B']={30,17,17,30,17,17,30},
+    ['C']={15,16,16,16,16,16,15}, ['F']={31,16,16,30,16,16,16},
+    ['Q']={14,17,17,17,21,18,13}, ['X']={17,17,10,4,10,17,17},
+    ['D']={30,17,17,17,17,17,30}, ['E']={31,16,16,30,16,16,31},
+    ['G']={14,17,16,23,17,17,15}, ['H']={17,17,17,31,17,17,17},
+    ['I']={14,4,4,4,4,4,14}, ['L']={16,16,16,16,16,16,31},
+    ['N']={17,25,25,21,19,19,17}, ['O']={14,17,17,17,17,17,14},
+    ['P']={30,17,17,30,16,16,16}, ['R']={30,17,17,30,20,18,17},
+    ['S']={15,16,16,14,1,1,30}, ['T']={31,4,4,4,4,4,4},
+    ['U']={17,17,17,17,17,17,14}, ['W']={17,17,17,21,21,27,17},
+    ['Y']={17,17,10,4,4,4,4},
+    ['0']={14,17,19,21,25,17,14}, ['1']={4,12,4,4,4,4,14},
+    ['2']={14,17,1,2,4,8,31}, ['3']={30,1,1,14,1,1,30},
+    ['4']={2,6,10,18,31,2,2}, ['5']={31,16,16,30,1,1,30},
+    ['6']={14,16,16,30,17,17,14}, ['7']={31,1,2,4,8,8,8},
+    ['8']={14,17,17,14,17,17,14}, ['9']={14,17,17,15,1,1,14},
+    ['+']={0,4,4,31,4,4,0}, ['-']={0,0,0,31,0,0,0},
+    ['/']={1,1,2,4,8,16,16}
+};
+
 static void hud_text(int x, int y, int scale, const char *message, uint32_t color)
 {
-    static const unsigned char glyphs[128][7] = {
-        ['A']={14,17,17,31,17,17,17}, ['B']={30,17,17,30,17,17,30},
-        ['C']={15,16,16,16,16,16,15}, ['F']={31,16,16,30,16,16,16},
-        ['Q']={14,17,17,17,21,18,13}, ['X']={17,17,10,4,10,17,17},
-        ['D']={30,17,17,17,17,17,30}, ['E']={31,16,16,30,16,16,31},
-        ['G']={14,17,16,23,17,17,15}, ['H']={17,17,17,31,17,17,17},
-        ['I']={14,4,4,4,4,4,14}, ['L']={16,16,16,16,16,16,31},
-        ['N']={17,25,25,21,19,19,17}, ['O']={14,17,17,17,17,17,14},
-        ['P']={30,17,17,30,16,16,16}, ['R']={30,17,17,30,20,18,17},
-        ['S']={15,16,16,14,1,1,30}, ['T']={31,4,4,4,4,4,4},
-        ['U']={17,17,17,17,17,17,14}, ['W']={17,17,17,21,21,27,17},
-        ['Y']={17,17,10,4,4,4,4},
-        ['0']={14,17,19,21,25,17,14}, ['1']={4,12,4,4,4,4,14},
-        ['2']={14,17,1,2,4,8,31}, ['3']={30,1,1,14,1,1,30},
-        ['4']={2,6,10,18,31,2,2}, ['5']={31,16,16,30,1,1,30},
-        ['6']={14,16,16,30,17,17,14}, ['7']={31,1,2,4,8,8,8},
-        ['8']={14,17,17,14,17,17,14}, ['9']={14,17,17,15,1,1,14},
-        ['+']={0,4,4,31,4,4,0}, ['-']={0,0,0,31,0,0,0},
-        ['/']={1,1,2,4,8,16,16}
-    };
     for (; *message; message++, x+=6*scale) {
-        const unsigned char *glyph = glyphs[(unsigned char)*message&127];
+        const unsigned char *glyph = hud_glyphs[(unsigned char)*message&127];
         for (int row = 0; row < 7; row++)
             for (int col = 0; col < 5; col++)
                 if (glyph[row] & (16u >> col))
@@ -3329,15 +3331,24 @@ static void set_quality(int quality)
     focal = HEIGHT*(269.3333f/360);
 }
 
-static SDL_Rect quality_button(int index)
+static void set_menu_resolution(void)
 {
-    return (SDL_Rect){92+index*116,179,108,49};
+    WIDTH = MENU_WIDTH;
+    HEIGHT = MENU_HEIGHT;
+    focal = HEIGHT*(269.3333f/360);
 }
 
-static const SDL_Rect play_button = {249,257,142,40};
+static SDL_Rect quality_button(int index)
+{
+    return (SDL_Rect){(104+index*110)*MENU_SCALE,174*MENU_SCALE,102*MENU_SCALE,46*MENU_SCALE};
+}
+
+static const SDL_Rect play_button = {250*MENU_SCALE,241*MENU_SCALE,140*MENU_SCALE,34*MENU_SCALE};
+static const SDL_Rect quit_button = {250*MENU_SCALE,285*MENU_SCALE,140*MENU_SCALE,34*MENU_SCALE};
 
 static void menu_label(SDL_Rect box, int y, int size, const char *text, uint32_t color)
 {
+    size *= MENU_SCALE;
     int width = ((int)strlen(text)*6-1)*size;
     hud_text(box.x+(box.w-width)/2,y,size,text,color);
 }
@@ -3347,10 +3358,10 @@ static void menu_button(SDL_Rect box, bool active, bool hovered)
     uint32_t fill = active ? 0x102817 : hovered ? 0x0b1c10 : 0x060d08;
     uint32_t border = active ? 0xff66e888 : hovered ? 0xff3e9857 : 0xff204c2c;
     hud_shade(box.x,box.y,box.w,box.h,fill,0.94f);
-    rect(box.x,box.y,box.w,1,border);
-    rect(box.x,box.y+box.h-1,box.w,1,border);
-    rect(box.x,box.y,1,box.h,border);
-    rect(box.x+box.w-1,box.y,1,box.h,border);
+    rect(box.x,box.y,box.w,MENU_SCALE,border);
+    rect(box.x,box.y+box.h-MENU_SCALE,box.w,MENU_SCALE,border);
+    rect(box.x,box.y,MENU_SCALE,box.h,border);
+    rect(box.x+box.w-MENU_SCALE,box.y,MENU_SCALE,box.h,border);
 }
 
 static void draw_menu_chase(Camera cam, float time)
@@ -3361,15 +3372,53 @@ static void draw_menu_chase(Camera cam, float time)
     Vec forward = unit((Vec){direction,-0.035f,0.25f});
     Vec right = unit(cross((Vec){0,1,0},forward));
     for (int i = 0; i < 5; i++) {
-        float x = -75+phase*355-i*43;
+        float x = (-75+phase*355-i*43)*MENU_SCALE;
         if (direction < 0) x = WIDTH-x;
-        if (x < -55 || x > WIDTH+55) continue;
-        float y = 129+7*sinf(phase*2-i*0.52f)+(i%2 ? 9 : -4);
+        if (x < -55*MENU_SCALE || x > WIDTH+55*MENU_SCALE) continue;
+        float y = (129+7*sinf(phase*2-i*0.52f)+(i%2 ? 9 : -4))*MENU_SCALE;
         float z = 81+i*9;
         Camera pose = {{(x-WIDTH*0.5f)*z/focal,(HEIGHT*0.5f-y)*z/focal,z},
                        right,cross(forward,right),forward};
         if (i == 0) draw_spacefighter(cam,pose,-direction*0.23f,0.93f,time);
         else draw_enemy_fighter(cam,pose);
+    }
+}
+
+static bool title_pixel(const char *title, int glyph_width, float x, float y)
+{
+    if (x < 0 || x >= glyph_width || y < 0 || y >= 7) return false;
+    int col = (int)x, row = (int)y;
+    return (hud_glyphs[(unsigned char)title[col/6]][row] & (16u >> (col%6))) != 0;
+}
+
+static void draw_menu_title(float time)
+{
+    static const char title[] = "STAR FRACTURE";
+    enum { TITLE_GLYPH_WIDTH = (sizeof title-1)*6-1 };
+    float phase = fmodf(time,3);
+    float bounce = phase < 0.62f ? sinf(phase*pi/0.62f)*(1-phase/0.62f) : 0;
+    float scale = (5.0f+0.78f*bounce)*MENU_SCALE;
+    float tilt = -0.051f-0.020f*bounce;
+    float cs = cosf(tilt), sn = sinf(tilt);
+    float cx = WIDTH*0.5f, cy = (81-6*bounce)*MENU_SCALE;
+    float span_x = scale*(TITLE_GLYPH_WIDTH*0.5f+2);
+    float span_y = scale*(3.5f+TITLE_GLYPH_WIDTH*0.5f*fabsf(sn)+1);
+    for (int y = (int)(cy-span_y); y <= (int)(cy+span_y); y++) {
+        for (int x = (int)(cx-span_x); x <= (int)(cx+span_x); x++) {
+            int coverage = 0;
+            for (int sy = 0; sy < 2; sy++) {
+                for (int sx = 0; sx < 2; sx++) {
+                    float dx = x+0.25f+sx*0.5f-cx, dy = y+0.25f+sy*0.5f-cy;
+                    coverage += title_pixel(title,TITLE_GLYPH_WIDTH,
+                        TITLE_GLYPH_WIDTH*0.5f+(dx*cs+dy*sn)/scale,
+                        3.5f+(-dx*sn+dy*cs)/scale);
+                }
+            }
+            if (coverage) {
+                int i = y*WIDTH+x;
+                pixels[i] = mix_color(pixels[i],0x80ff9e,coverage*0.25f);
+            }
+        }
     }
 }
 
@@ -3381,34 +3430,37 @@ static void draw_launch_menu(int selected, SDL_Point mouse, float time)
     draw_stars(sky,time);
     for (int comet = 0; comet < 3; comet++) {
         float speed = 61+comet*13;
-        float path = fmodf(time*speed+comet*111,WIDTH+200);
+        float path = fmodf(time*speed+comet*111,WIDTH/MENU_SCALE+200);
         float head = path-95;
         float altitude = 17+comet*101+path*(comet%2 == 0 ? 0.13f : -0.07f);
-        for (int tail = 56; tail >= 0; tail--) {
-            int x = (int)head-tail;
-            int y = (int)(altitude-tail*(comet%2 == 0 ? 0.13f : -0.07f));
+        for (int tail = 56*MENU_SCALE; tail >= 0; tail--) {
+            int x = (int)(head*MENU_SCALE)-tail;
+            int y = (int)(altitude*MENU_SCALE-tail*(comet%2 == 0 ? 0.13f : -0.07f));
             if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) continue;
-            float light = 1-tail/57.0f;
+            float light = 1-tail/(57.0f*MENU_SCALE);
             int index = y*WIDTH+x;
             pixels[index] = mix_color(pixels[index],0xa6d7f8,light*light*0.87f);
         }
     }
 
     draw_menu_chase(sky,time);
-    center_text(62,5,"STAR FRACTURE",0xff80ff9e);
+    draw_menu_title(time);
     for (int i = 0; i < QUALITY_COUNT; i++) {
         SDL_Rect box = quality_button(i);
         bool active = i == selected;
         menu_button(box,active,SDL_PointInRect(&mouse,&box));
-        menu_label(box,box.y+8,2,qualities[i].name,active ? 0xff8affaa : 0xff68ba77);
+        menu_label(box,box.y+8*MENU_SCALE,2,qualities[i].name,active ? 0xff8affaa : 0xff68ba77);
         char dimensions[16];
         snprintf(dimensions,sizeof dimensions,"%d X %d",qualities[i].width,qualities[i].height);
-        menu_label(box,box.y+32,1,dimensions,active ? 0xff70de89 : 0xff5d9668);
+        menu_label(box,box.y+32*MENU_SCALE,1,dimensions,active ? 0xff70de89 : 0xff5d9668);
     }
     menu_button(play_button,true,SDL_PointInRect(&mouse,&play_button));
     if (SDL_PointInRect(&mouse,&play_button))
-        rect(play_button.x+1,play_button.y+1,play_button.w-2,play_button.h-2,0xff174323);
-    menu_label(play_button,play_button.y+12,2,"PLAY",0xff9affb1);
+        rect(play_button.x+MENU_SCALE,play_button.y+MENU_SCALE,
+             play_button.w-2*MENU_SCALE,play_button.h-2*MENU_SCALE,0xff174323);
+    menu_label(play_button,play_button.y+10*MENU_SCALE,2,"PLAY",0xff9affb1);
+    menu_button(quit_button,false,SDL_PointInRect(&mouse,&quit_button));
+    menu_label(quit_button,quit_button.y+10*MENU_SCALE,2,"QUIT",0xff80ff9e);
 
 }
 
@@ -3421,9 +3473,8 @@ static bool present_frame(SDL_Renderer *renderer, SDL_Texture *texture)
     return true;
 }
 
-static int launch_menu(SDL_Renderer *renderer, SDL_Texture *texture)
+static int launch_menu(SDL_Renderer *renderer, SDL_Texture *texture, int selected)
 {
-    int selected = DEFAULT_QUALITY;
     SDL_Point mouse = {-1,-1};
     Uint64 start = SDL_GetPerformanceCounter();
     for (;;) {
@@ -3439,10 +3490,10 @@ static int launch_menu(SDL_Renderer *renderer, SDL_Texture *texture)
                     if (SDL_PointInRect(&mouse,&box)) selected = i;
                 }
                 if (SDL_PointInRect(&mouse,&play_button)) return selected;
+                if (SDL_PointInRect(&mouse,&quit_button)) return -1;
             }
             if (event.type != SDL_KEYDOWN) continue;
             SDL_Keycode key = event.key.keysym.sym;
-            if (key == SDLK_ESCAPE) return -1;
             if (key == SDLK_RETURN || key == SDLK_KP_ENTER) return selected;
             if (key == SDLK_LEFT) selected = (selected+QUALITY_COUNT-1)%QUALITY_COUNT;
             if (key == SDLK_RIGHT) selected = (selected+1)%QUALITY_COUNT;
@@ -3456,6 +3507,7 @@ static int launch_menu(SDL_Renderer *renderer, SDL_Texture *texture)
 
 static bool quality_smoke_test(void)
 {
+    set_menu_resolution();
     SDL_Point mouse = {-1,-1};
     draw_launch_menu(DEFAULT_QUALITY,mouse,0);
     SDL_Rect low = quality_button(DEFAULT_QUALITY);
@@ -3479,12 +3531,17 @@ static bool quality_smoke_test(void)
     return true;
 }
 
+static SDL_Texture *create_frame_texture(SDL_Renderer *renderer)
+{
+    if (SDL_RenderSetLogicalSize(renderer,WIDTH,HEIGHT) < 0) return NULL;
+    return SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
+                             SDL_TEXTUREACCESS_STREAMING,WIDTH,HEIGHT);
+}
+
 int main(int argc, char **argv)
 {
     bool test = argc == 2 && strcmp(argv[1],"--smoke-test") == 0;
     init_space();
-    stream_chunks();
-    update_bodies(0);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) {
         fprintf(stderr,"SDL initialization failed: %s\n", SDL_GetError());
         return 1;
@@ -3503,29 +3560,47 @@ int main(int argc, char **argv)
     SDL_Renderer *renderer = window ?
         SDL_CreateRenderer(window,-1,SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
     if (window && !renderer) renderer = SDL_CreateRenderer(window,-1,SDL_RENDERER_SOFTWARE);
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"linear");
     SDL_Texture *texture = NULL;
-    if (renderer && SDL_RenderSetLogicalSize(renderer,WIDTH,HEIGHT) == 0) {
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"linear");
-        texture = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
-                                    SDL_TEXTUREACCESS_STREAMING,WIDTH,HEIGHT);
-    }
-    int result = 0;
+    int result = renderer ? 0 : 1;
+    if (!renderer) fprintf(stderr,"Display setup failed: %s\n",SDL_GetError());
     int chosen = DEFAULT_QUALITY;
-    if (texture && !test) {
-        chosen = launch_menu(renderer,texture);
-        if (chosen >= 0 && chosen != DEFAULT_QUALITY) {
-            SDL_DestroyTexture(texture);
-            set_quality(chosen);
-            texture = NULL;
-            if (SDL_RenderSetLogicalSize(renderer,WIDTH,HEIGHT) == 0)
-                texture = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
-                                            SDL_TEXTUREACCESS_STREAMING,WIDTH,HEIGHT);
+    while (renderer) {
+        if (test) set_quality(DEFAULT_QUALITY);
+        else set_menu_resolution();
+        texture = create_frame_texture(renderer);
+        if (!texture) {
+            fprintf(stderr,"Display setup failed: %s\n",SDL_GetError());
+            result = 1;
+            break;
         }
-    }
-    if (!texture || chosen == -2) {
-        fprintf(stderr,"Display setup failed: %s\n", SDL_GetError());
-        result = 1;
-    } else if (chosen >= 0) {
+        if (!test) {
+            SDL_SetRelativeMouseMode(SDL_FALSE);
+            SDL_SetWindowTitle(window,"Star Fracture");
+            chosen = launch_menu(renderer,texture,chosen);
+            if (chosen < 0) {
+                if (chosen == -2) {
+                    fprintf(stderr,"Menu rendering failed: %s\n",SDL_GetError());
+                    result = 1;
+                }
+                break;
+            }
+            if (WIDTH != qualities[chosen].width || HEIGHT != qualities[chosen].height) {
+                SDL_DestroyTexture(texture);
+                set_quality(chosen);
+                texture = create_frame_texture(renderer);
+                if (!texture) {
+                    fprintf(stderr,"Display setup failed: %s\n",SDL_GetError());
+                    result = 1;
+                    break;
+                }
+            }
+        }
+        set_dimension(false);
+        origin = (ChunkCoord){0};
+        stream_chunks();
+        update_bodies(0);
+        bool return_to_menu = false;
         Ship ship = {.encounter_seed = (uint32_t)SDL_GetPerformanceCounter()};
         bool running = true;
         Uint64 previous = SDL_GetPerformanceCounter();
@@ -3538,7 +3613,10 @@ int main(int argc, char **argv)
             bool fire_pressed = false;
             SDL_Event event;
             while (SDL_PollEvent(&event)) {
-                if (event.type == SDL_QUIT) running = false;
+                if (event.type == SDL_QUIT) {
+                    running = false;
+                    break;
+                }
                 if (event.type == SDL_MOUSEMOTION && SDL_GetRelativeMouseMode()) {
                     mouse_orbit = remainderf(mouse_orbit-event.motion.xrel*0.006f,2*pi);
                     elevation = clamp(elevation+event.motion.yrel*0.005f,-1.566f,0.934f);
@@ -3549,7 +3627,11 @@ int main(int argc, char **argv)
                     if (event.button.button == SDL_BUTTON_RIGHT) reload_missiles(&ship);
                 }
                 if (event.type == SDL_KEYDOWN && !event.key.repeat) {
-                    if (event.key.keysym.sym == SDLK_ESCAPE) running = false;
+                    if (event.key.keysym.sym == SDLK_ESCAPE) {
+                        return_to_menu = true;
+                        running = false;
+                        break;
+                    }
                     if (event.key.keysym.sym == SDLK_TAB)
                         SDL_SetRelativeMouseMode(SDL_GetRelativeMouseMode() ? SDL_FALSE : SDL_TRUE);
                     if (event.key.keysym.sym == SDLK_c) mouse_orbit = elevation = orbit = 0;
@@ -3633,6 +3715,13 @@ int main(int argc, char **argv)
             }
             SDL_Delay(1);
         }
+        if (!return_to_menu || test || result) break;
+        if (audio.device) SDL_ClearQueuedAudio(audio.device);
+        audio.radio.enabled = false;
+        audio.engine_level = 0;
+        audio.impact = audio.restart = audio.missile_launch = audio.missile_hit = audio.rescue = 0;
+        SDL_DestroyTexture(texture);
+        texture = NULL;
     }
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);
