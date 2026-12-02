@@ -2653,59 +2653,44 @@ static int heading_degrees(float yaw)
     return heading < 0 ? heading+360 : heading;
 }
 
-static Vec compass_cardinal(float cardinal, float yaw)
+static void draw_artificial_horizon(int cx, int cy, const Ship *ship)
 {
-    float angle = cardinal-yaw;
-    return (Vec){sinf(angle),-cosf(angle),0};
-}
-
-static void draw_compass_globe(int cx, int cy, const Ship *ship)
-{
-    const int radius = 20;
-    float cs = cosf(ship->yaw), sn = sinf(ship->yaw);
-    float tilt = 0.38f+asinf(clamp(sinf(ship->pitch),-1,1))*0.31f;
-    float ct = cosf(tilt), st = sinf(tilt);
+    const int radius = 24;
+    const uint32_t sky = 0xff24475e, ground = 0xff614b3c;
+    const uint32_t aircraft = 0xfff0cc92;
+    float roll_x = sinf(ship->bank), roll_y = cosf(ship->bank);
+    float pitch = sinf(ship->pitch), upright = cosf(ship->pitch);
     for (int y = -radius; y <= radius; y++) {
         for (int x = -radius; x <= radius; x++) {
+            int distance = x*x+y*y;
+            if (distance > radius*radius) continue;
             float u = (float)x/radius, v = -(float)y/radius;
-            float radius_squared = u*u+v*v;
-            if (radius_squared > 1) continue;
-            float z = sqrtf(1-radius_squared);
-            float map_y = v*ct+z*st;
-            float map_z = z*ct-v*st;
-            float longitude = atan2f(u*cs+map_z*sn,map_z*cs-u*sn);
-            float latitude = asinf(clamp(map_y,-1,1));
-            float lat_grid = fabsf(remainderf(latitude,pi/6));
-            float lon_grid = fabsf(remainderf(longitude,pi/6))*sqrtf(fmaxf(0,1-map_y*map_y));
-            float grid = fmaxf(0,1-fminf(lat_grid,lon_grid)*18);
-            float limb = radius_squared*radius_squared;
-            uint32_t color = mix_color(0x06121c,0x215663,0.37f*z+0.63f*limb);
-            if ((y&3) == 0) color = mix_color(color,0x268895,0.10f*z);
-            color = mix_color(color,0x64ced5,grid*(0.29f+0.52f*z));
-            if (radius_squared > 0.94f) color = mix_color(color,0x60b3bf,0.60f);
+            float ray_z = 0.88f;
+            float altitude = (upright*(u*roll_x+v*roll_y)+pitch*ray_z)/
+                             sqrtf(u*u+v*v+ray_z*ray_z);
+            uint32_t color = altitude >= 0 ? sky : ground;
+            float line = 1-smoothstep(fabsf(altitude)*34);
+            float across = fabsf(u*roll_y-v*roll_x);
+            if (across < 0.40f) {
+                for (int mark = 1; mark <= 3; mark++) {
+                    if (across > (mark%2 ? 0.25f : 0.39f)) continue;
+                    float angle = sinf(mark*pi/18);
+                    float strength = 1-smoothstep(fabsf(fabsf(altitude)-angle)*41);
+                    line = fmaxf(line,strength*0.65f);
+                }
+            }
+            color = mix_color(color,0xd3e0df,line);
+            if (distance >= (radius-1)*(radius-1)) color = 0xff638592;
             pixels[(cy+y)*WIDTH+cx+x] = color;
         }
     }
-
-    for (int tick = 0; tick < 24; tick++) {
-        Vec mark = compass_cardinal(tick*pi/12,0);
-        int x = cx+(int)lroundf(mark.x*23);
-        int y = cy+(int)lroundf(mark.y*23);
-        rect(x,y,tick%6 == 0 ? 2 : 1,1,0xff427480);
-    }
-    const char directions[] = "NESW";
-    for (int i = 0; i < 4; i++) {
-        char label[] = {directions[i],0};
-        Vec mark = compass_cardinal(i*pi/2,ship->yaw);
-        int x = cx+(int)lroundf(mark.x*30);
-        int y = cy+(int)lroundf(mark.y*30);
-        instrument_text(x-1,y-2,1,label,mark.y < -0.75f ? 0xfff0cc92 : 0xff8fc6cb);
-    }
-
-    const uint32_t marker = 0xfff0cc92;
-    rect(cx-2,cy-25,5,1,marker);
-    rect(cx-1,cy-24,3,1,marker);
-    rect(cx,cy-23,1,1,marker);
+    rect(cx-14,cy,9,1,aircraft);
+    rect(cx+6,cy,9,1,aircraft);
+    rect(cx-6,cy,1,3,aircraft);
+    rect(cx+6,cy,1,3,aircraft);
+    rect(cx-1,cy,3,1,aircraft);
+    rect(cx-2,cy-radius-4,5,1,aircraft);
+    rect(cx-1,cy-radius-3,3,1,aircraft);
 }
 
 static int speed_graph_y(float speed)
@@ -2775,11 +2760,11 @@ static void draw_flight_hud(const Ship *ship, float flame)
     }
     instrument_text(panel_x+103,panel_y+49,1,"L/R",dim);
 
-    const int compass_x = WIDTH-49, compass_y = HEIGHT-52;
-    hud_frame(compass_x-37,compass_y-37,75,78);
-    draw_compass_globe(compass_x,compass_y,ship);
+    const int horizon_x = WIDTH-49, horizon_y = HEIGHT-52;
+    hud_frame(horizon_x-37,horizon_y-37,75,78);
+    draw_artificial_horizon(horizon_x,horizon_y,ship);
     snprintf(heading,sizeof heading,"HDG %03d",heading_degrees(ship->yaw));
-    instrument_text(compass_x-17,compass_y+34,1,heading,readout);
+    instrument_text(horizon_x-17,horizon_y+34,1,heading,readout);
 }
 
 static Camera flight_camera(const Ship *ship, float time, float orbit, float elevation)
@@ -3209,16 +3194,20 @@ static bool smoke_test(const Audio *audio)
     }
     if (previous_scale != 0) return false;
 
-    if (heading_degrees(-pi/2) != 270 || heading_degrees(pi/2) != 90 ||
-        compass_cardinal(0,0).y > -0.99f ||
-        compass_cardinal(pi/2,pi/2).y > -0.99f) return false;
+    if (heading_degrees(-pi/2) != 270 || heading_degrees(pi/2) != 90) return false;
+    Ship attitude = {0};
+    draw_artificial_horizon(100,100,&attitude);
+    if (pixels[84*WIDTH+112] != 0xff24475e) return false;
+    attitude.pitch = pi;
+    draw_artificial_horizon(100,100,&attitude);
+    if (pixels[84*WIDTH+112] != 0xff614b3c) return false;
     Ship turning = {.yaw = pi/2, .pitch = 0.21f, .bank = -0.35f, .speed = 205};
     record_speed(&turning,0.10f);
     if (turning.next_sample != 0) return false;
     record_speed(&turning,0.10f);
     if (turning.next_sample != 1 || turning.speed_history[0] != 205) return false;
     draw_flight_hud(&turning,1.35f);
-    if (pixels[(HEIGHT-84)*WIDTH+WIDTH-50] != 0xfff0cc92 ||
+    if (pixels[(HEIGHT-52)*WIDTH+WIDTH-49] != 0xfff0cc92 ||
         pixels[(HEIGHT-34)*WIDTH+48] != 0xffffcc83 ||
         pixels[(HEIGHT-67+speed_graph_y(205))*WIDTH+127] != 0xffb7e5df ||
         pixels[(HEIGHT-22)*WIDTH+69+3*(MISSILE_CAPACITY-1)] != 0xff7dced7) return false;
