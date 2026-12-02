@@ -1819,6 +1819,38 @@ static float box_distance(Vec point, Vec center, Vec half_size)
                         fmaxf(0,fabsf(delta.z)-half_size.z)});
 }
 
+typedef struct { Vec center, half; uint32_t color; } HangarPanel;
+static const HangarPanel hangar_shell[] = {
+    {{-52,1,13},{3,29,60},0x303d4b}, {{52,1,13},{3,29,60},0x303d4b},
+    {{0,-29,13},{55,3,60},0x253340}, {{0,31,13},{55,3,60},0x273440},
+    {{0,1,-49},{55,32,2},0x1d2934}
+};
+
+static bool hangar_position(Vec *center)
+{
+    if (red_dimension || origin.x < -1 || origin.x > 1 || origin.y < -1 ||
+        origin.y > 1 || origin.z < -1 || origin.z > 1) return false;
+    *center = (Vec){-origin.x*CHUNK_SIZE,-origin.y*CHUNK_SIZE,-origin.z*CHUNK_SIZE};
+    return true;
+}
+
+static float hangar_distance(Vec position, Vec *normal)
+{
+    Vec center;
+    if (!hangar_position(&center)) return INFINITY;
+    static const Vec inward[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1}};
+    Vec local = sub(position,center);
+    float nearest = INFINITY;
+    for (size_t i = 0; i < sizeof hangar_shell/sizeof hangar_shell[0]; i++) {
+        float distance = box_distance(local,hangar_shell[i].center,hangar_shell[i].half);
+        if (distance < nearest) {
+            nearest = distance;
+            if (normal) *normal = inward[i];
+        }
+    }
+    return nearest;
+}
+
 static float wreck_distance(const Body *body, Vec position, float time)
 {
     const float scale = body->planet.radius/145;
@@ -1950,8 +1982,9 @@ static void advance_enemies(Ship *ship, float dt, float time)
             break;
         }
     }
+    if (ship->dead || fabsf(ship->speed) < 1.0f) return;
     ship->encounter_timer -= dt;
-    if (ship->dead || available < 0 || ship->encounter_timer > 0) return;
+    if (available < 0 || ship->encounter_timer > 0) return;
     Camera pose = orientation(ship);
     float side = encounter_random(ship) < 0.5f ? -1 : 1;
     float distance = 275+encounter_random(ship)*330;
@@ -2002,6 +2035,7 @@ static bool advance_astronauts(Ship *ship, float dt, float time)
         }
         if (astronaut->remaining <= 0) available = i;
     }
+    if (fabsf(ship->speed) < 1.0f) return rescued;
     ship->rescue_timer -= dt;
     if (available < 0 || ship->rescue_timer > 0) return rescued;
     Camera pose = orientation(ship);
@@ -2141,6 +2175,15 @@ static void fly(Ship *ship, float steer, float climb, int throttle, bool boost,
     if (portal_position(&portal) && length(sub(next,portal)) < portal_radius) {
         ship->pos = next;
         ship->transit = 0.001f;
+        return;
+    }
+    Vec wall_normal;
+    if (hangar_distance(next,&wall_normal) < 5) {
+        ship->crash_velocity = mul(orientation(ship).forward,ship->speed);
+        ship->crash_normal = wall_normal;
+        ship->pos = next;
+        ship->speed = 0;
+        ship->dead = true;
         return;
     }
     for (size_t i = 0; i < body_count; i++) {
@@ -2750,6 +2793,10 @@ static Camera flight_camera(const Ship *ship, float time, float orbit, float ele
                      mul(pose.right,horizontal*sinf(orbit)));
     Vec camera_offset = add(around,mul(pose.up,chase_distance*sinf(angle)));
     Vec desired = add(cam.eye,camera_offset);
+    while (hangar_distance(desired,NULL) < 2 && length(camera_offset) > 0.01f) {
+        camera_offset = mul(camera_offset,0.5f);
+        desired = add(cam.eye,camera_offset);
+    }
     for (size_t i = 0; i < body_count; i++) {
         while (body_distance(&bodies[i],desired,time) < 2 && length(camera_offset) > 0.01f) {
             camera_offset = mul(camera_offset,0.5f);
@@ -2978,6 +3025,47 @@ static void draw_transit(const Ship *ship, float blend)
             pixels[i] = mix_color(surroundings[i],pixels[i],blend);
 }
 
+static void draw_launch_hangar(Camera cam, float time)
+{
+    Vec center;
+    if (!hangar_position(&center) ||
+        !world_visible(camera_point(cam,center),245)) return;
+    Camera bay = {center,{1,0,0},{0,1,0},{0,0,1}};
+    for (size_t i = 0; i < sizeof hangar_shell/sizeof hangar_shell[0]; i++)
+        wreck_box(cam,bay,hangar_shell[i].center,hangar_shell[i].half,hangar_shell[i].color);
+    for (int rib = 0; rib < 6; rib++) {
+        float z = -37+21*rib;
+        uint32_t steel = rib == 5 ? 0x67717a : 0x45535e;
+        wreck_box(cam,bay,(Vec){0,27,z},(Vec){50,2.4f,1.8f},steel);
+        for (int side = -1; side <= 1; side += 2) {
+            float x = side*48;
+            wreck_box(cam,bay,(Vec){x,0.5f,z},(Vec){1.4f,26,1.6f},steel);
+            wreck_box(cam,bay,(Vec){side*39,-24.2f,z+4},(Vec){8,1.8f,3.8f},0x3e4c59);
+            float stripe = side*22;
+            float light = 0.63f+0.37f*fmaxf(0,sinf(time*4-rib*0.83f));
+            Vec a = {stripe-0.65f,-25.94f,z+2}, b = {stripe+0.65f,-25.94f,z+2};
+            aircraft_emissive(cam,bay,a,b,add(b,(Vec){0,0,9}),add(a,(Vec){0,0,9}),
+                              shade(0xf4af62,light));
+            x = side*46.5f;
+            aircraft_emissive(cam,bay,(Vec){x,9,z-0.71f},(Vec){x,19,z-0.71f},
+                (Vec){x,19,z+0.71f},(Vec){x,9,z+0.71f},shade(0x84bfd0,light));
+        }
+    }
+
+    float pass = floorf(time/9);
+    float phase = time-pass*9;
+    if (phase > 4.1f || length(sub(cam.eye,center)) > 900) return;
+    float sign = fmodf(pass,2) < 1 ? 1 : -1;
+    Vec forward = unit((Vec){sign,0.015f,0.22f});
+    Vec right = unit(cross((Vec){0,1,0},forward));
+    for (int i = 0; i < 2; i++) {
+        Vec position = add(center,(Vec){sign*(-180+phase*102-i*31),
+                                       7+i*10+4*sinf(phase*1.6f),153+i*18+phase*9});
+        Camera pose = {position,right,cross(forward,right),forward};
+        draw_spacefighter(cam,pose,-sign*0.18f,0.6f,time);
+    }
+}
+
 static void draw_flight_scene(const Ship *ship, Camera cam, float time)
 {
     if (red_dimension) draw_red_sky(cam);
@@ -2988,6 +3076,7 @@ static void draw_flight_scene(const Ship *ship, Camera cam, float time)
     draw_stars(cam,time);
     draw_world(cam,ship->pos,time);
     draw_portal(cam,time);
+    draw_launch_hangar(cam,time);
     draw_enemies(cam,ship,time);
     draw_astronauts(cam,ship,time);
     draw_missiles(cam,ship);
@@ -3076,11 +3165,23 @@ static void update_title(SDL_Window *window, const Ship *ship, const Audio *audi
 
 static bool smoke_test(const Audio *audio)
 {
+    if (hangar_distance((Vec){0,0,0},NULL) < 5 ||
+        hangar_distance((Vec){52,0,20},NULL) != 0 ||
+        hangar_distance((Vec){0,0,85},NULL) < 5) return false;
     Ship rescue = {.encounter_seed = 51};
+    advance_enemies(&rescue,10,0);
+    if (advance_astronauts(&rescue,10,0) || rescue.encounter_timer != 0 ||
+        rescue.rescue_timer != 0) return false;
+    for (int i = 0; i < ENEMY_SLOTS; i++)
+        if (rescue.enemies[i].remaining > 0) return false;
+    for (int i = 0; i < ASTRONAUT_SLOTS; i++)
+        if (rescue.astronauts[i].remaining > 0) return false;
+    rescue.speed = 25;
     if (advance_astronauts(&rescue,0.02f,0) ||
         rescue.astronauts[ASTRONAUT_SLOTS-1].remaining <= 0 ||
         rescue.rescue_timer > 5.9f) return false;
     rescue.pos = sub(rescue.astronauts[ASTRONAUT_SLOTS-1].pos,(Vec){0,0,10});
+    rescue.speed = 0;
     if (!advance_astronauts(&rescue,0.02f,0) || rescue.rescued != 1 ||
         advance_astronauts(&rescue,0.02f,0) || rescue.rescued != 1) return false;
 
@@ -3144,7 +3245,7 @@ static bool smoke_test(const Audio *audio)
     advance_missiles(&guided,0.10f,0,new_aim);
     if (steering->velocity.z <= before_turn+20) return false;
 
-    Ship encounter = {.encounter_seed = 19};
+    Ship encounter = {.encounter_seed = 19,.speed = 25};
     advance_enemies(&encounter,0.02f,0);
     if (encounter.enemies[ENEMY_SLOTS-1].remaining <= 0 ||
         encounter.encounter_timer > 3.10f) return false;
