@@ -14,6 +14,7 @@ enum { MENU_SCALE = 2, MENU_WIDTH = 640*MENU_SCALE, MENU_HEIGHT = 360*MENU_SCALE
 static int WIDTH = 640, HEIGHT = 360;
 static const float pi = 3.14159265359f;
 static float focal = 269.3333f;
+static const float max_yaw_rate = 1.52f, max_roll_rate = 2.35f;
 static const float near_plane = 0.35f;
 static const uint32_t void_color = 0xff030408;
 
@@ -36,7 +37,7 @@ typedef struct { Vec pos, velocity; float remaining, spin; } Astronaut;
 typedef struct {
     Vec pos;
     Vec forward, right;
-    float yaw_rate, yaw_thrust;
+    float yaw_rate, roll_rate, yaw_thrust;
     bool yaw_commanded;
     float speed, aileron;
     bool dead;
@@ -2191,9 +2192,21 @@ static void advance_transit(Ship *ship, float dt, float time)
         ship->encounter_timer = 4;
         ship->rescue_timer = 2;
         ship->speed = fmaxf(72,ship->speed);
-        ship->yaw_rate = ship->yaw_thrust = 0;
+        ship->yaw_rate = ship->roll_rate = ship->yaw_thrust = 0;
     }
     if (ship->transit >= transit_duration) ship->transit = 0;
+}
+
+static float angular_step(float *rate, float target, float acceleration,
+                          float braking, float dt)
+{
+    float previous = *rate;
+    float limit = target*previous < 0 || fabsf(target) < fabsf(previous)
+        ? braking : acceleration;
+    float change = target-previous;
+    float ramp_time = fminf(dt,fabsf(change)/limit);
+    *rate = ramp_time < dt ? target : previous+copysignf(limit*ramp_time,change);
+    return 0.5f*(previous+*rate)*ramp_time+target*(dt-ramp_time);
 }
 
 static void fly(Ship *ship, float steer, float climb, float roll, int throttle, bool boost,
@@ -2208,14 +2221,13 @@ static void fly(Ship *ship, float steer, float climb, float roll, int throttle, 
         ship->crash_time = fminf(4.0f,ship->crash_time+dt);
         return;
     }
-    const float max_yaw_rate = 1.52f;
     ship->yaw_commanded = steer != 0;
     float target_yaw_rate = steer*max_yaw_rate;
     ship->yaw_thrust = clamp((target_yaw_rate-ship->yaw_rate)/max_yaw_rate,-1,1);
-    ship->yaw_rate = approach(ship->yaw_rate,target_yaw_rate,1-expf(-12*dt));
-    if (fabsf(ship->yaw_rate) < 0.001f) ship->yaw_rate = 0;
-    if (ship->yaw_rate || climb || roll)
-        turn_ship(ship,ship->yaw_rate*dt,climb*1.30f*dt,roll*2.35f*dt);
+    float yaw_angle = angular_step(&ship->yaw_rate,target_yaw_rate,4.5f,6.5f,dt);
+    float roll_angle = angular_step(&ship->roll_rate,roll*max_roll_rate,7.5f,9.5f,dt);
+    if (yaw_angle || climb || roll_angle)
+        turn_ship(ship,yaw_angle,climb*1.30f*dt,roll_angle);
     ship->aileron = approach(ship->aileron,roll*0.49f,1-expf(-8*dt));
     float cap = boost ? 310.0f : 125.0f;
     if (brake) ship->speed = copysignf(fmaxf(0,fabsf(ship->speed)-225*dt),ship->speed);
@@ -3290,8 +3302,8 @@ static bool smoke_test(const Audio *audio)
             orientation(&loop).up.y < 0.999f) return false;
     }
     for (int direction = -1; direction <= 1; direction += 2) {
-        Ship rolling = {0};
-        const float step = 2*pi/(2.35f*240);
+        Ship rolling = {.roll_rate = direction*max_roll_rate};
+        const float step = 2*pi/(max_roll_rate*240);
         for (int i = 0; i < 240; i++) {
             fly(&rolling,0,0,(float)direction,0,false,false,step,i*step);
             Camera pose = orientation(&rolling);
@@ -3307,11 +3319,23 @@ static bool smoke_test(const Audio *audio)
         if (pose.up.y < 0.999f || pose.forward.z < 0.999f) return false;
     }
     Ship yawing = {0};
-    fly(&yawing,1,0,0,0,false,false,0.1f,0);
+    fly(&yawing,1,0,1,0,false,false,0.1f,0);
     if (!yawing.yaw_commanded || yawing.yaw_thrust != 1 || orientation(&yawing).forward.x <= 0 ||
-        length(yawing.pos) > 0) return false;
-    fly(&yawing,0,0,0,0,false,false,0.1f,0.1f);
-    if (yawing.yaw_commanded || yawing.yaw_thrust >= 0 || yawing.yaw_rate >= 0.5f) return false;
+        length(yawing.pos) > 0 || yawing.yaw_rate <= 0 || yawing.yaw_rate >= max_yaw_rate ||
+        yawing.roll_rate <= 0 || yawing.roll_rate >= max_roll_rate) return false;
+    float yaw_rate = yawing.yaw_rate, roll_rate = yawing.roll_rate;
+    fly(&yawing,0,0,0,0,false,false,0.03f,0.1f);
+    if (yawing.yaw_commanded || yawing.yaw_thrust >= 0 ||
+        yawing.yaw_rate <= 0 || yawing.yaw_rate >= yaw_rate ||
+        yawing.roll_rate <= 0 || yawing.roll_rate >= roll_rate) return false;
+    fly(&yawing,0,0,0,0,false,false,0.1f,0.13f);
+    if (yawing.yaw_rate != 0 || yawing.roll_rate != 0) return false;
+
+    fly(&yawing,1,0,1,0,false,false,0.1f,0.23f);
+    fly(&yawing,-1,0,-1,0,false,false,0.03f,0.33f);
+    if (yawing.yaw_rate <= 0 || yawing.roll_rate <= 0 || yawing.yaw_thrust >= 0) return false;
+    fly(&yawing,-1,0,-1,0,false,false,0.1f,0.36f);
+    if (yawing.yaw_rate >= 0 || yawing.roll_rate >= 0) return false;
 
     if (hangar_distance((Vec){0,0,0},NULL) < 5 ||
         hangar_distance((Vec){52,0,20},NULL) != 0 ||
@@ -3930,7 +3954,7 @@ int main(int argc, char **argv)
             if (was_in_transit || ship.transit > 0) chase = (ChaseMotion){0};
             else if (!ship.dead && dt > 0) {
                 float acceleration = (ship.speed-previous_speed)/dt;
-                advance_chase_motion(&chase,&ship,steer,climb,acceleration,dt);
+                advance_chase_motion(&chase,&ship,ship.yaw_rate/max_yaw_rate,climb,acceleration,dt);
             }
             float widening = 0.045f*clamp(chase.offset.z/1.8f,0,1);
             focal = HEIGHT*(269.3333f/360)/(1+widening);
