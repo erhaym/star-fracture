@@ -1252,15 +1252,15 @@ static Vec aircraft_ring(Vec center, float rx, float ry, float angle)
     return add(center,(Vec){rx*cosf(angle),ry*sinf(angle),0});
 }
 
-typedef struct { float z, y, width, height; } F16Section;
-typedef struct { Vec point; float light; } F16Vertex;
+typedef struct { float z, y, width, height; } FighterSection;
+typedef struct { Vec point; float light; } FighterVertex;
 
-static F16Vertex f16_vertex(Camera cam, Camera pose, const F16Section *sections,
+static FighterVertex fighter_vertex(Camera cam, Camera pose, const FighterSection *sections,
                             size_t index, size_t count, float angle, bool glass)
 {
-    F16Section section = sections[index];
-    F16Section behind = sections[index ? index-1 : index];
-    F16Section ahead = sections[index+1 < count ? index+1 : index];
+    FighterSection section = sections[index];
+    FighterSection behind = sections[index ? index-1 : index];
+    FighterSection ahead = sections[index+1 < count ? index+1 : index];
     float cs = cosf(angle), sn = sinf(angle);
     float span = ahead.z-behind.z;
     Vec tangent = {-section.width*sn,section.height*cs,0};
@@ -1278,28 +1278,30 @@ static F16Vertex f16_vertex(Camera cam, Camera pose, const F16Section *sections,
     float rim = 1-clamp(dot(world_normal,eye),0,1);
     float light = glass ? 0.30f+0.38f*diffuse+0.45f*rim*rim+0.75f*specular*specular :
                     0.35f+0.69f*diffuse+0.12f*rim+0.25f*specular;
-    return (F16Vertex){point,light};
+    return (FighterVertex){point,light};
 }
 
-static void draw_f16_curve(Camera cam, Camera pose, const F16Section *sections,
+static void draw_fighter_curve(Camera cam, Camera pose, const FighterSection *sections,
                            size_t count, bool glass)
 {
     int sides = glass ? 12 : 20;
     float step = (glass ? pi : 2*pi)/sides;
-    F16Vertex rear[21], front[21];
+    FighterVertex rear[21], front[21];
     for (int i = 0; i <= sides; i++)
-        rear[i] = f16_vertex(cam,pose,sections,0,count,i*step,glass);
+        rear[i] = fighter_vertex(cam,pose,sections,0,count,i*step,glass);
     for (size_t section = 1; section < count; section++) {
         for (int i = 0; i <= sides; i++)
-            front[i] = f16_vertex(cam,pose,sections,section,count,i*step,glass);
+            front[i] = fighter_vertex(cam,pose,sections,section,count,i*step,glass);
         for (int i = 0; i < sides; i++) {
             uint32_t color;
             if (glass) {
-                color = i == 0 || i == sides-1 ? 0x222b31 : 0x5c5b50;
+                color = i == 0 || i == sides-1 ? 0x171f32 : 0x455b7b;
             } else {
-                color = i < sides/2 ? 0x5a646c : 0x465059;
-                if (section <= 2) color = mix_color(color,0x353c40,0.27f);
-                if (section >= 10) color = i < sides/2 ? 0x464e53 : 0x393e44;
+                color = i < sides/2 ? 0x3b4e69 : 0x28364c;
+                if (section >= 3 && section <= 8 && (i == 1 || i == sides/2-2))
+                    color = 0x673540;
+                if (section <= 2) color = mix_color(color,0x202c3c,0.27f);
+                if (section >= 10) color = i < sides/2 ? 0x293950 : 0x1d2b3d;
                 if (section == 10) color = shade(color,0.88f);
             }
             float a[] = {rear[i].light,rear[i+1].light,front[i+1].light};
@@ -1311,33 +1313,33 @@ static void draw_f16_curve(Camera cam, Camera pose, const F16Section *sections,
     }
 }
 
-static void draw_f16_fuselage(Camera cam, Camera pose)
+static void draw_fighter_fuselage(Camera cam, Camera pose)
 {
-    static const F16Section sections[] = {
+    static const FighterSection sections[] = {
         {-5.28f,-0.045f,0.65f,0.60f}, {-4.68f,-0.025f,0.73f,0.64f},
-        {-3.65f,-0.025f,0.87f,0.65f}, {-2.15f,-0.03f,0.99f,0.66f},
-        {-0.42f,0,0.99f,0.69f}, {0.72f,0.02f,0.87f,0.64f},
+        {-3.65f,-0.025f,0.98f,0.59f}, {-2.15f,-0.03f,1.11f,0.60f},
+        {-0.42f,0,1.14f,0.63f}, {0.72f,0.02f,0.98f,0.63f},
         {1.86f,0.06f,0.74f,0.56f}, {2.79f,0.06f,0.63f,0.48f},
         {3.47f,0.04f,0.54f,0.41f}, {3.93f,0,0.46f,0.34f},
-        {4.43f,-0.043f,0.37f,0.27f}, {4.93f,-0.084f,0.25f,0.183f},
-        {5.36f,-0.11f,0.13f,0.102f}, {5.65f,-0.125f,0.05f,0.042f},
+        {4.43f,-0.043f,0.43f,0.219f}, {4.93f,-0.084f,0.30f,0.132f},
+        {5.36f,-0.11f,0.19f,0.069f}, {5.65f,-0.125f,0.09f,0.031f},
         {5.79f,-0.13f,0,0}
     };
-    draw_f16_curve(cam,pose,sections,sizeof sections/sizeof sections[0],false);
+    draw_fighter_curve(cam,pose,sections,sizeof sections/sizeof sections[0],false);
 }
 
-static void draw_f16_canopy(Camera cam, Camera pose)
+static void draw_fighter_canopy(Camera cam, Camera pose)
 {
-    static const F16Section sections[] = {
+    static const FighterSection sections[] = {
         {0.38f,0.60f,0.14f,0.02f}, {0.85f,0.57f,0.34f,0.23f},
         {1.41f,0.49f,0.48f,0.52f}, {2.10f,0.45f,0.54f,0.69f},
         {2.70f,0.42f,0.47f,0.61f}, {3.21f,0.36f,0.37f,0.37f},
         {3.68f,0.31f,0.17f,0.09f}, {3.85f,0.30f,0.07f,0.02f}
     };
-    draw_f16_curve(cam,pose,sections,sizeof sections/sizeof sections[0],true);
+    draw_fighter_curve(cam,pose,sections,sizeof sections/sizeof sections[0],true);
 }
 
-static void draw_f16_intake(Camera cam, Camera pose)
+static void draw_fighter_intake(Camera cam, Camera pose)
 {
     Vec front = {0,-0.74f,2.50f};
     Vec throat = {0,-0.72f,2.18f};
@@ -1366,7 +1368,7 @@ static void aircraft_emissive(Camera cam, Camera pose, Vec a, Vec b, Vec c, Vec 
     triangle(cam,a,c,d,color);
 }
 
-static void f16_exhaust_glow(Camera cam, Vec position, float flame)
+static void fighter_exhaust_glow(Camera cam, Vec position, float flame)
 {
     Vec view = camera_point(cam,position);
     if (view.z <= near_plane) return;
@@ -1389,7 +1391,7 @@ static void f16_exhaust_glow(Camera cam, Vec position, float flame)
     }
 }
 
-static void draw_f16_exhaust(Camera cam, Camera pose, float flame, float time)
+static void draw_fighter_exhaust(Camera cam, Camera pose, float flame, float time)
 {
     Vec collar = {0,-0.045f,-5.18f};
     Vec hinge = {0,-0.045f,-5.43f};
@@ -1425,93 +1427,66 @@ static void draw_f16_exhaust(Camera cam, Camera pose, float flame, float time)
         aircraft_emissive(cam,pose,n0,n1,w1,w0,0xff327fb9);
         triangle(cam,model_point(pose,w0),model_point(pose,w1),model_point(pose,tail),0xff215c99);
     }
-    if (flame > 0.04f) f16_exhaust_glow(cam,model_point(pose,front),flame);
+    if (flame > 0.04f) fighter_exhaust_glow(cam,model_point(pose,front),flame);
 }
 
-static void draw_f16_wing(Camera cam, Camera pose, int side, float bank, float time)
+static void draw_spacefighter_wing(Camera cam, Camera pose, int side, float bank, float time)
 {
-    const Vec root_lead = {0.70f*side,-0.015f,1.58f}, tip_lead = {4.13f*side,0.008f,-1.11f};
-    const Vec root_ridge = {0.72f*side,0.053f,0.60f}, tip_ridge = {4.15f*side,0.036f,-1.30f};
-    const Vec root_edge = {0.82f*side,-0.018f,-2.31f}, tip_edge = {4.16f*side,0.007f,-1.80f};
-    const Vec root_lower = {0.74f*side,-0.20f,0.13f}, tip_lower = {4.15f*side,-0.038f,-1.34f};
-    const Vec strake[] = {{0.46f*side,0.12f,2.66f},{0.83f*side,0.08f,2.28f},
-                          {2.03f*side,0.038f,0.55f},{0.68f*side,0.10f,0.23f}};
-    const Vec stripe[] = {{2.90f*side,0.052f,-0.43f},{3.24f*side,0.052f,-0.64f},
-                          {3.56f*side,0.052f,-1.83f},{3.24f*side,0.052f,-1.88f}};
-    float deflection = -0.02f+bank*side*0.37f;
-    const Vec flaperon[] = {{0.86f*side,-0.025f,-2.36f},{4.09f*side,-0.025f,-1.86f},
-                            {4.03f*side,deflection,-2.16f},{0.90f*side,deflection,-2.71f}};
-    const Vec tailplane[] = {{0.63f*side,-0.09f,-2.92f},{2.58f*side,-0.13f,-4.18f},
-                             {2.52f*side,-0.13f,-5.43f},{0.66f*side,-0.09f,-5.59f}};
-    const Vec ventral[] = {{0.59f*side,-0.47f,-3.22f},{0.84f*side,-1.04f,-4.33f},
-                           {0.84f*side,-1.10f,-4.90f},{0.63f*side,-0.43f,-4.83f}};
-    const Vec sensor[] = {{4.02f*side,0.02f,-0.72f},{4.29f*side,0.02f,-0.93f},
-                          {4.30f*side,0.02f,-2.08f},{4.05f*side,0.02f,-2.25f}};
-    aircraft_quad(cam,pose,root_lead,tip_lead,tip_ridge,root_ridge,0x566268);
-    aircraft_quad(cam,pose,root_ridge,tip_ridge,tip_edge,root_edge,0x626e74);
-    aircraft_quad(cam,pose,root_lead,tip_lead,tip_lower,root_lower,0x444f57);
-    aircraft_quad(cam,pose,root_lower,tip_lower,tip_edge,root_edge,0x3d474e);
-    aircraft_quad(cam,pose,tip_lead,tip_ridge,tip_edge,tip_lower,0x4c575c);
-    aircraft_quad(cam,pose,stripe[0],stripe[1],stripe[2],stripe[3],0x7b8587);
-    aircraft_panel(cam,pose,strake,(Vec){0,0.043f,0},0x59666e);
-    aircraft_panel(cam,pose,flaperon,(Vec){0,0.041f,0},0x4c5961);
-    aircraft_panel(cam,pose,tailplane,(Vec){0,0.054f,0},0x526069);
-    aircraft_panel(cam,pose,ventral,(Vec){0.038f,0,0},0x454e52);
-    aircraft_panel(cam,pose,sensor,(Vec){0,0.087f,0},0x303a42);
-    aircraft_emissive(cam,pose,(Vec){side*4.12f,0.119f,-1.00f},
-        (Vec){side*4.24f,0.119f,-1.00f},(Vec){side*4.24f,0.119f,-1.48f},
-        (Vec){side*4.12f,0.119f,-1.58f},0xff427e91);
-    if (fmodf(time+(side < 0 ? 0.11f : 0),1.52f) < 0.13f) {
-        Vec a = model_point(pose,(Vec){side*4.34f,0.12f,-1.83f});
-        Vec b = model_point(pose,(Vec){side*4.14f,0.12f,-1.69f});
-        Vec c = model_point(pose,(Vec){side*4.24f,0.12f,-2.05f});
-        triangle(cam,a,b,c,side < 0 ? 0xffd86564 : 0xff66b590);
+    const Vec chine[] = {
+        {0.40f*side,0.12f,4.18f},{1.37f*side,0.10f,1.56f},
+        {2.03f*side,0.12f,-1.94f},{0.74f*side,0.08f,-2.36f}
+    };
+    const Vec wing[] = {
+        {1.09f*side,0.08f,1.38f},{4.24f*side,0.04f,-0.87f},
+        {4.36f*side,0.04f,-2.27f},{1.04f*side,0.08f,-2.61f}
+    };
+    const Vec control[] = {
+        {1.17f*side,0.08f,-2.61f},{4.32f*side,0.05f,-2.30f},
+        {4.19f*side,0.04f+bank*side*0.34f,-2.60f},
+        {1.20f*side,0.08f+bank*side*0.34f,-2.91f}
+    };
+    const Vec tailplane[] = {
+        {0.69f*side,0.03f,-3.20f},{2.54f*side,0.08f,-4.43f},
+        {2.49f*side,0.08f,-5.00f},{0.62f*side,0.03f,-5.22f}
+    };
+    const Vec fin[] = {
+        {0.84f*side,0.26f,-2.49f},{1.72f*side,1.83f,-3.97f},
+        {1.86f*side,1.78f,-4.83f},{1.04f*side,0.24f,-4.88f}
+    };
+    const Vec panel[] = {
+        {2.95f*side,0.123f,-0.20f},{4.19f*side,0.115f,-0.91f},
+        {4.32f*side,0.115f,-2.25f},{3.47f*side,0.124f,-2.32f}
+    };
+    aircraft_panel(cam,pose,chine,(Vec){0,0.088f,0},0x263344);
+    aircraft_panel(cam,pose,wing,(Vec){0,0.070f,0},0x394d65);
+    aircraft_panel(cam,pose,control,(Vec){0,0.055f,0},0x26374a);
+    aircraft_panel(cam,pose,tailplane,(Vec){0,0.067f,0},0x30435b);
+    aircraft_panel(cam,pose,fin,(Vec){0.058f,0,0},0x60303d);
+    aircraft_quad(cam,pose,panel[0],panel[1],panel[2],panel[3],0x773b4a);
+    aircraft_emissive(cam,pose,(Vec){side*4.18f,0.118f,-1.06f},
+        (Vec){side*4.23f,0.118f,-1.08f},(Vec){side*4.27f,0.118f,-1.50f},
+        (Vec){side*4.22f,0.118f,-1.48f},0xff6497b8);
+    float x = side*1.72f;
+    if (fmodf(time+side*0.11f+1.6f,1.52f) < 0.19f) {
+        Vec a = model_point(pose,(Vec){x,1.84f,-3.97f});
+        Vec b = model_point(pose,(Vec){x+side*0.12f,1.82f,-4.16f});
+        Vec c = model_point(pose,(Vec){x,1.72f,-4.17f});
+        triangle(cam,a,b,c,side < 0 ? 0xffe3796e : 0xff8adfbc);
     }
 }
 
-static void draw_f16_markings(Camera cam, Camera pose)
-{
-    static const unsigned char digits[][5] = {{2,6,2,2,7},{7,4,7,5,7}};
-    const float cell = 0.091f;
-    for (int digit = 0; digit < 2; digit++) {
-        for (int row = 0; row < 5; row++) {
-            for (int col = 0; col < 3; col++) {
-                if (!(digits[digit][row] & (4u >> col))) continue;
-                float x = 1.72f+(digit*4+col)*cell, z = -0.67f-row*cell;
-                aircraft_quad(cam,pose,(Vec){x,0.057f,z},(Vec){x+cell,0.057f,z},
-                    (Vec){x+cell,0.057f,z-cell},(Vec){x,0.057f,z-cell},0x38464c);
-            }
-        }
-    }
-}
-
-static void draw_f16(Camera cam, Camera pose, float bank, float flame, float time)
+static void draw_spacefighter(Camera cam, Camera pose, float bank, float flame, float time)
 {
     float cs = cosf(bank), sn = sinf(bank);
     Vec right = pose.right;
     pose.right = add(mul(right,cs),mul(pose.up,sn));
     pose.up = sub(mul(pose.up,cs),mul(right,sn));
-    draw_f16_fuselage(cam,pose);
-    draw_f16_intake(cam,pose);
-    draw_f16_canopy(cam,pose);
-
-    draw_f16_wing(cam,pose,-1,bank,time);
-    draw_f16_wing(cam,pose,1,bank,time);
-    draw_f16_markings(cam,pose);
-    const Vec dorsal[] = {{0,0.50f,-1.17f},{0,1.00f,-2.52f},
-                          {0,1.29f,-3.22f},{0,0.44f,-4.61f}};
-    const Vec fin[] = {{0,0.56f,-2.48f},{0,2.47f,-4.03f},
-                       {0,2.43f,-4.88f},{0,0.44f,-5.20f}};
-    aircraft_panel(cam,pose,dorsal,(Vec){0.135f,0,0},0x505c63);
-    aircraft_panel(cam,pose,fin,(Vec){0.065f,0,0},0x515e65);
-    for (int side = -1; side <= 1; side += 2) {
-        float x = side*0.068f;
-        aircraft_quad(cam,pose,(Vec){x,1.46f,-3.31f},(Vec){x,1.70f,-3.51f},
-                      (Vec){x,1.69f,-4.92f},(Vec){x,1.45f,-4.97f},0x687276);
-        aircraft_emissive(cam,pose,(Vec){x,2.14f,-4.10f},(Vec){x,2.20f,-4.21f},
-                          (Vec){x,2.19f,-4.68f},(Vec){x,2.13f,-4.70f},0xff487c88);
-    }
-    draw_f16_exhaust(cam,pose,flame,time);
+    draw_fighter_fuselage(cam,pose);
+    draw_fighter_intake(cam,pose);
+    draw_fighter_canopy(cam,pose);
+    draw_spacefighter_wing(cam,pose,-1,bank,time);
+    draw_spacefighter_wing(cam,pose,1,bank,time);
+    draw_fighter_exhaust(cam,pose,flame,time);
 }
 
 static void draw_box(Camera cam, Vec center, Vec x, Vec y, Vec z, uint32_t color)
@@ -2850,7 +2825,7 @@ static void draw_transit(const Ship *ship, float blend)
     Camera jet = {{1.55f*sinf(progress*3.6f),-1.6f,19+17*progress},
                   mul(right,pinch),mul(cross(forward,right),pinch),
                   mul(forward,1+1.70f*rush*rush)};
-    draw_f16(camera,jet,-0.26f*rush,0.42f+0.25f*rush,ship->transit);
+    draw_spacefighter(camera,jet,-0.26f*rush,0.42f+0.25f*rush,ship->transit);
 
     if (blend < 1)
         for (int i = 0; i < WIDTH*HEIGHT; i++)
@@ -2886,7 +2861,7 @@ static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
         center_text(100,2,"PRESS R TO RESTART",0xffe0d9d4);
         return;
     }
-    draw_f16(cam,orientation(ship),ship->bank,flame,time);
+    draw_spacefighter(cam,orientation(ship),ship->bank,flame,time);
     if (ship->transit > 0) {
         draw_transit(ship,transit_blend);
         return;
