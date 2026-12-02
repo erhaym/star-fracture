@@ -8,9 +8,11 @@
 
 #define GAME_TITLE "Stellar"
 
-enum { WIDTH = 640, HEIGHT = 360, LAT = 18, LON = 32, STAR_COUNT = 1600 };
+enum { MENU_WIDTH = 640, MENU_HEIGHT = 360, MAX_PIXELS = 1280*720,
+       LAT = 18, LON = 32, STAR_COUNT = 1600 };
+static int WIDTH = MENU_WIDTH, HEIGHT = MENU_HEIGHT;
 static const float pi = 3.14159265359f;
-static const float focal = 269.3333f;
+static float focal = MENU_HEIGHT*(269.3333f/360);
 static const float near_plane = 0.35f;
 static const uint32_t void_color = 0xff030408;
 
@@ -25,7 +27,7 @@ enum { MISSILE_CAPACITY = 12, MISSILE_SLOTS = 24 };
 enum { MISSILE_FREE, MISSILE_FLYING, MISSILE_IMPACT };
 static const float reload_seconds = 1.1f;
 typedef struct { Vec pos, velocity; float age; int state; } Missile;
-enum { ENEMY_SLOTS = 4 };
+enum { ENEMY_SLOTS = 8 };
 typedef struct { Vec pos, velocity; float remaining, phase; } Enemy;
 enum { ASTRONAUT_SLOTS = 4 };
 typedef struct { Vec pos, velocity; float remaining, spin; } Astronaut;
@@ -102,8 +104,8 @@ static Vec meteor_mesh[LAT + 1][LON];
 enum { MAP_WIDTH = 1024, MAP_HEIGHT = 512, MAP_SIZE = MAP_WIDTH*MAP_HEIGHT };
 static uint32_t surface_maps[METEORITES][MAP_SIZE];
 static uint8_t cloud_map[MAP_SIZE];
-static uint32_t pixels[WIDTH * HEIGHT];
-static float depth[WIDTH * HEIGHT];
+static uint32_t pixels[MAX_PIXELS];
+static float depth[MAX_PIXELS];
 static uint32_t rng = 0x31415926;
 
 static Vec add(Vec a, Vec b) { return (Vec){a.x+b.x, a.y+b.y, a.z+b.z}; }
@@ -1068,7 +1070,7 @@ static void draw_sphere(Camera cam, const Body *body, float time, bool halo)
     }
     float radius_squared = radius*radius;
     float center_squared = dot(center,center);
-    bool filter_texture = center_squared < radius_squared*8.0f;
+    bool filter_texture = center_squared < radius_squared*(focal/5)*(focal/5);
     float surface_term = center_squared-radius_squared;
     float shell_squared = radius_squared*shell*shell;
     float shell_term = center_squared-shell_squared;
@@ -1868,7 +1870,8 @@ static int enemy_contact(const Ship *ship, Vec start, Vec direction, float maxim
         if (enemy->remaining <= 0) continue;
         Vec offset = sub(enemy->pos,start);
         float along = dot(offset,direction);
-        float chord = 12*12-dot(offset,offset)+along*along;
+        float radius = red_dimension ? 12 : 7;
+        float chord = radius*radius-dot(offset,offset)+along*along;
         if (chord < 0) continue;
         float half = sqrtf(chord);
         float entry = fmaxf(0,along-half);
@@ -1915,7 +1918,7 @@ static void advance_enemies(Ship *ship, float dt, float time)
     float height = (encounter_random(ship)-0.5f)*104;
     Vec spawn = add(ship->pos,add(mul(pose.forward,distance),
                     add(mul(pose.right,lateral),mul(pose.up,height))));
-    ship->encounter_timer = 2.0f+encounter_random(ship)*3.2f;
+    ship->encounter_timer = 1.15f+encounter_random(ship)*1.95f;
     for (size_t i = 0; i < body_count; i++) {
         if (body_distance(&bodies[i],spawn,time) >= 30) continue;
         ship->encounter_timer = 0.6f;
@@ -2240,6 +2243,48 @@ static void draw_ufo(Camera cam, Camera pose, float phase)
     }
 }
 
+static void draw_enemy_fighter(Camera cam, Camera pose)
+{
+    static const float z[] = {-2.15f,-1.55f,-0.10f,1.35f,1.92f,2.24f};
+    static const float radius[] = {0,1.35f,1.78f,1.48f,1.01f,0};
+    for (int ring = 0; ring < 5; ring++) {
+        Vec rear = {0,0,z[ring]}, front = {0,0,z[ring+1]};
+        for (int i = 0; i < 10; i++) {
+            float a = i*pi/5, b = (i+1)*pi/5;
+            float r0 = radius[ring], r1 = radius[ring+1];
+            uint32_t color = ring == 4 ? (i%2 ? 0x294653 : 0x3c5960) : 0x8c8587;
+            aircraft_quad(cam,pose,aircraft_ring(rear,r0,r0,a),aircraft_ring(rear,r0,r0,b),
+                          aircraft_ring(front,r1,r1,b),aircraft_ring(front,r1,r1,a),color);
+        }
+    }
+
+    for (int side = -1; side <= 1; side += 2) {
+        const Vec spar[] = {{1.1f*side,0,0.50f},{4.0f*side,0.05f,-0.44f},
+                            {4.0f*side,-0.03f,-1.19f},{1.15f*side,0,-0.39f}};
+        aircraft_panel(cam,pose,spar,(Vec){0,0.21f,0},0x736d76);
+        Vec center = {side*4.05f,0,-0.80f};
+        const Vec rim[] = {{side*4.36f,4.52f,-1.8f},{side*4.20f,3.54f,1.61f},
+                           {side*3.96f,-3.76f,2.08f},{side*4.17f,-4.63f,-1.25f},
+                           {side*4.32f,-2.62f,-3.32f}};
+        for (int i = 0; i < 5; i++) {
+            Vec a = rim[i], b = rim[(i+1)%5];
+            const Vec panel[] = {center,a,b,center};
+            aircraft_panel(cam,pose,panel,(Vec){0.070f,0,0},i%2 ? 0x413341 : 0x332c3d);
+            for (int face = -1; face <= 1; face += 2) {
+                Vec offset = {0.081f*face,0,0};
+                Vec outer_a = add(a,offset), outer_b = add(b,offset);
+                Vec inner_a = add(outer_a,mul(sub(center,a),0.105f));
+                Vec inner_b = add(outer_b,mul(sub(center,b),0.105f));
+                aircraft_quad(cam,pose,outer_a,outer_b,inner_b,inner_a,0x897681);
+            }
+        }
+        Vec tail = {side*0.68f,0,-1.84f};
+        aircraft_emissive(cam,pose,add(tail,(Vec){-0.18f,0.12f,0}),
+            add(tail,(Vec){0.18f,0.12f,0}),add(tail,(Vec){0.09f,-0.16f,0}),
+            add(tail,(Vec){-0.09f,-0.16f,0}),0xffff754d);
+    }
+}
+
 static void draw_enemies(Camera cam, const Ship *ship, float time)
 {
     for (int i = 0; i < ENEMY_SLOTS; i++) {
@@ -2256,17 +2301,7 @@ static void draw_enemies(Camera cam, const Ship *ship, float time)
             pose.up = cross(forward,pose.right);
             draw_ufo(cam,pose,time*0.68f+enemy->phase);
         } else {
-            const Vec hull[] = {{0,0,9},{-3,-1,-5},{0,2.4f,-3},{3,-1,-5}};
-            aircraft_panel(cam,pose,hull,(Vec){0,0.65f,0},0x9a7470);
-            for (int side = -1; side <= 1; side += 2) {
-                const Vec wing[] = {{1.1f*side,0,4},{9.5f*side,0,-0.5f},
-                                    {6.2f*side,-1.0f,-7},{1.6f*side,-0.4f,-4}};
-                aircraft_panel(cam,pose,wing,(Vec){0,0.42f,0},0x6a5562);
-                float x = side*5.0f;
-                aircraft_emissive(cam,pose,(Vec){x-0.8f,0.31f,-3},
-                    (Vec){x+0.8f,0.31f,-3},(Vec){x+0.8f,-0.4f,-5},
-                    (Vec){x-0.8f,-0.4f,-5},0xffed774d);
-            }
+            draw_enemy_fighter(cam,pose);
         }
         if (view.z < 24 || view.z > 1000) continue;
         Screen mark = project(view);
@@ -2451,6 +2486,8 @@ static void hud_text(int x, int y, int scale, const char *message, uint32_t colo
 {
     static const unsigned char glyphs[128][7] = {
         ['A']={14,17,17,31,17,17,17}, ['B']={30,17,17,30,17,17,30},
+        ['C']={15,16,16,16,16,16,15}, ['F']={31,16,16,30,16,16,16},
+        ['Q']={14,17,17,17,21,18,13}, ['X']={17,17,10,4,10,17,17},
         ['D']={30,17,17,17,17,17,30}, ['E']={31,16,16,30,16,16,31},
         ['G']={14,17,16,23,17,17,15}, ['H']={17,17,17,31,17,17,17},
         ['I']={14,4,4,4,4,4,14}, ['L']={16,16,16,16,16,16,31},
@@ -2705,7 +2742,7 @@ static void draw_red_sky(Camera cam)
             float haze = 0.43f+0.21f*sinf(2.6f*ray.x-3.1f*ray.y+ray.z)+
                          0.24f*sinf(3.2f*ray.z+ray.y-1.6f*ray.x);
             uint32_t color = mix_color(0x16040e,0x510b1e,clamp(haze,0,1));
-            rect(x,y,4,4,color);
+            rect(x,y,4,HEIGHT-y < 4 ? HEIGHT-y : 4,color);
         }
     }
 }
@@ -2719,9 +2756,6 @@ static float portal_filament(float band, float offset, const float *strands)
 
 static void draw_portal(Camera cam, float time)
 {
-    static uint32_t background[WIDTH*HEIGHT];
-    static float background_depth[WIDTH*HEIGHT];
-    const float lens_extent = 1.82f;
     Vec location;
     if (!portal_position(&location)) return;
     Vec view = camera_point(cam,location);
@@ -2732,17 +2766,6 @@ static void draw_portal(Camera cam, float time)
     int right = (int)clamp(ceilf(center.x+radius*2.85f),0,WIDTH-1);
     int top = (int)clamp(floorf(center.y-radius*1.94f),0,HEIGHT-1);
     int bottom = (int)clamp(ceilf(center.y+radius*1.94f),0,HEIGHT-1);
-    int lens_left = (int)clamp(floorf(center.x-radius*lens_extent),0,WIDTH-1);
-    int lens_right = (int)clamp(ceilf(center.x+radius*lens_extent),0,WIDTH-1);
-    int lens_top = (int)clamp(floorf(center.y-radius*lens_extent),0,HEIGHT-1);
-    int lens_bottom = (int)clamp(ceilf(center.y+radius*lens_extent),0,HEIGHT-1);
-    size_t width = (size_t)(lens_right-lens_left+1);
-    for (int y = lens_top; y <= lens_bottom; y++) {
-        int row = y*WIDTH+lens_left;
-        memcpy(background+row,pixels+row,width*sizeof *background);
-        memcpy(background_depth+row,depth+row,width*sizeof *background_depth);
-    }
-
     float strands[104];
     for (size_t i = 0; i < sizeof strands/sizeof strands[0]; i++)
         strands[i] = 0.62f+0.17f*sinf(i*0.51f+time*0.34f)+
@@ -2752,15 +2775,23 @@ static void draw_portal(Camera cam, float time)
     const uint32_t hot = red_dimension ? 0xffdf96 : 0xffe6a3;
     const float edge = 1.15f/radius;
     const float photon_width = fmaxf(0.010f,0.65f/radius);
-    for (int y = top; y <= bottom; y++) {
-        float v = (y+0.5f-center.y)/radius;
-        for (int x = left; x <= right; x++) {
+    const float rim_extent = 1.012f+photon_width+edge;
+    const float detail = smoothstep((radius-14)*0.065f);
+    const int stride = radius > 120 ? 2 : 1;
+    for (int y = top; y <= bottom; y += stride) {
+        float v = (y+0.5f*stride-center.y)/radius;
+        for (int x = left; x <= right; x += stride) {
             int index = y*WIDTH+x;
-            if (depth[index] > center.inv_z) continue;
-            float u = (x+0.5f-center.x)/radius;
+            if (stride == 1 && depth[index] > center.inv_z) continue;
+            float u = (x+0.5f*stride-center.x)/radius;
             float a = u*0.999f+v*0.045f, b = v*0.999f-u*0.045f;
             float radial_squared = a*a+b*b;
             float midline = 0.19f+0.045f*(1-clamp(a*a,0,1));
+            float lane = fabsf(b-midline);
+            float thickness = 0.115f+0.075f*clamp(fabsf(a)*0.46f,0,1);
+            // Use the widest possible flare so the cull cannot clip the arches.
+            if (radial_squared > rim_extent*rim_extent && lane >= thickness &&
+                a*a*(0.66f*0.66f)+b*b >= 1.76f*1.76f) continue;
             float radial = sqrtf(radial_squared);
             float shadow = smoothstep((radial-0.98f)/edge);
             float favor = 0.78f-0.21f*clamp(a,-1,1);
@@ -2773,38 +2804,36 @@ static void draw_portal(Camera cam, float time)
             float band = clamp((arch_distance-1.085f)/(arc_radius-1.085f),0,1);
             float arch = smoothstep((arch_distance-1.05f)*13)*
                          (1-smoothstep((band-0.61f)*2.56f));
-            float lane = fabsf(b-midline);
             arch *= smoothstep(lane*8.6f);
-            float detail = smoothstep((radius-14)*0.065f);
-            float arc_light = arch*approach(0.62f,portal_filament(band,a*3.4f,strands),
-                                           detail)*favor;
+            float arc_light = arch > 0 ? arch*approach(0.62f,
+                portal_filament(band,a*3.4f,strands),detail)*favor : 0;
 
-            float thickness = 0.115f+0.075f*clamp(fabsf(a)*0.46f,0,1);
             float disk = 1-smoothstep(lane/thickness);
             float wing = smoothstep((2.85f-fabsf(a))*0.72f);
-            float grain = approach(0.62f,portal_filament(clamp(lane/thickness,0,1),
-                                                        a*4.8f,strands),detail);
+            float grain = disk > 0 ? approach(0.62f,
+                portal_filament(lane/thickness,a*4.8f,strands),detail) : 0;
             float disk_light = disk*wing*(0.66f+0.33f*grain)*favor;
-            if (radial >= lens_extent && arch <= 0 && disk_light <= 0) continue;
+            if (shadow >= 1 && photon <= 0 && arch <= 0 && disk_light <= 0) continue;
 
-            uint32_t color = pixels[index];
-            if (radial > 1 && radial < lens_extent) {
-                float fade = smoothstep((lens_extent-radial)/(lens_extent-1));
-                float bend = 0.30f*fade/radial_squared;
-                int sx = (int)clamp(center.x+u*radius*(1-bend),lens_left,lens_right);
-                int sy = (int)clamp(center.y+v*radius*(1-bend),lens_top,lens_bottom);
-                int sample = sy*WIDTH+sx;
-                if (background_depth[sample] <= center.inv_z) color = background[sample];
-            }
-            if (shadow < 1) color = mix_color(0x000003,color,shadow);
             float intensity = clamp(arc_light*1.20f+disk_light*1.30f,0,1);
-            color = mix_color(color,ember,clamp(arch*0.59f+disk*wing*0.48f,0,1));
+            float glow = clamp(arch*0.59f+disk*wing*0.48f,0,1);
+            float highlight = intensity*intensity*0.73f;
+            float rim = photon*(0.30f+0.47f*favor)*(1-disk*0.62f);
+            bool opaque = radial <= 1 || intensity > 0.14f || photon > 0.12f;
+            uint32_t color = mix_color(0x000003,0,shadow);
+            color = mix_color(color,ember,glow);
             color = mix_color(color,gold,intensity);
-            color = mix_color(color,hot,intensity*intensity*0.73f);
-            color = mix_color(color,hot,photon*(0.30f+0.47f*favor)*(1-disk*0.62f));
-            if (radial <= 1 || intensity > 0.14f || photon > 0.12f)
-                depth[index] = center.inv_z;
-            pixels[index] = color;
+            color = mix_color(color,hot,highlight+rim*(1-highlight));
+            float background = shadow*(1-glow)*(1-intensity)*(1-highlight)*(1-rim);
+            for (int dy = 0; dy < stride && y+dy <= bottom; dy++) {
+                for (int dx = 0; dx < stride && x+dx <= right; dx++) {
+                    int pixel = index+dy*WIDTH+dx;
+                    if (depth[pixel] > center.inv_z) continue;
+                    uint32_t base = shade(pixels[pixel],background);
+                    pixels[pixel] = color+(base&0x00ffffffu);
+                    if (opaque) depth[pixel] = center.inv_z;
+                }
+            }
         }
     }
 }
@@ -2879,15 +2908,15 @@ static void draw_tunnel_stars(Camera cam, float progress, float rush, float red)
 
 static void draw_transit(const Ship *ship, float blend)
 {
-    static uint32_t surroundings[WIDTH*HEIGHT];
-    if (blend < 1) memcpy(surroundings,pixels,sizeof surroundings);
+    static uint32_t surroundings[MAX_PIXELS];
+    if (blend < 1) memcpy(surroundings,pixels,(size_t)WIDTH*HEIGHT*sizeof *surroundings);
     float progress = clamp(ship->transit/transit_duration,0,1);
     bool from_red = red_dimension != (progress >= 0.5f);
     float color_shift = smoothstep((progress-0.31f)*2.65f);
     float red = from_red ? 1-color_shift : color_shift;
     uint32_t darkness = mix_color(0x080714,0x14050d,red);
     for (int i = 0; i < WIDTH*HEIGHT; i++) pixels[i] = darkness;
-    memset(depth,0,sizeof depth);
+    memset(depth,0,(size_t)WIDTH*HEIGHT*sizeof *depth);
 
     float rush = sinf(pi*progress);
     Camera camera = {{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
@@ -2907,8 +2936,46 @@ static void draw_transit(const Ship *ship, float blend)
             pixels[i] = mix_color(surroundings[i],pixels[i],blend);
 }
 
+static void draw_flight_scene(const Ship *ship, Camera cam, float time)
+{
+    if (red_dimension) draw_red_sky(cam);
+    else for (int i = 0; i < WIDTH*HEIGHT; i++) pixels[i] = void_color;
+    memset(depth,0,(size_t)WIDTH*HEIGHT*sizeof *depth);
+    draw_deep_sky(cam,time);
+    draw_sun(cam,time);
+    draw_stars(cam,time);
+    draw_world(cam,ship->pos,time);
+    draw_portal(cam,time);
+    draw_enemies(cam,ship,time);
+    draw_astronauts(cam,ship,time);
+    draw_missiles(cam,ship);
+}
+
 static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
 {
+    static uint32_t crash_scene[MAX_PIXELS];
+    static float crash_depth[MAX_PIXELS];
+    static Camera crash_camera;
+    static bool crash_cached;
+    if (ship->dead) {
+        if (!crash_cached || ship->crash_time == 0) {
+            crash_camera = cam;
+            draw_flight_scene(ship,crash_camera,time);
+            memcpy(crash_scene,pixels,(size_t)WIDTH*HEIGHT*sizeof *crash_scene);
+            memcpy(crash_depth,depth,(size_t)WIDTH*HEIGHT*sizeof *crash_depth);
+            crash_cached = true;
+        } else {
+            memcpy(pixels,crash_scene,(size_t)WIDTH*HEIGHT*sizeof *crash_scene);
+            memcpy(depth,crash_depth,(size_t)WIDTH*HEIGHT*sizeof *crash_depth);
+        }
+        draw_ship_crash(crash_camera,ship);
+        if (ship->crash_time >= 0.48f && fmodf(ship->crash_time-0.48f,0.9f) < 0.58f)
+            center_text(62,4,"YOU ARE DEAD",0xffff755e);
+        if (ship->crash_time >= 0.48f)
+            center_text(100,2,"PRESS R TO RESTART",0xffe0d9d4);
+        return;
+    }
+    crash_cached = false;
     float transit_blend = 0;
     if (ship->transit > 0) {
         float progress = ship->transit/transit_duration;
@@ -2918,25 +2985,7 @@ static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
             return;
         }
     }
-    if (red_dimension) draw_red_sky(cam);
-    else for (int i = 0; i < WIDTH*HEIGHT; i++) pixels[i] = void_color;
-    memset(depth, 0, sizeof depth);
-    draw_deep_sky(cam,time);
-    draw_sun(cam,time);
-    draw_stars(cam,time);
-    draw_world(cam,ship->pos,time);
-    draw_portal(cam,time);
-    draw_enemies(cam,ship,time);
-    draw_astronauts(cam,ship,time);
-    draw_missiles(cam,ship);
-    if (ship->dead) {
-        draw_ship_crash(cam,ship);
-        if (ship->crash_time >= 0.48f && fmodf(ship->crash_time-0.48f,0.9f) < 0.58f)
-            center_text(62,4,"YOU ARE DEAD",0xffff755e);
-        if (ship->crash_time >= 0.48f)
-            center_text(100,2,"PRESS R TO RESTART",0xffe0d9d4);
-        return;
-    }
+    draw_flight_scene(ship,cam,time);
     draw_spacefighter(cam,orientation(ship),ship->bank,flame,time);
     if (ship->transit > 0) {
         draw_transit(ship,transit_blend);
@@ -3034,7 +3083,7 @@ static bool smoke_test(const Audio *audio)
     advance_missiles(&loadout,loadout.reload_time,0,forward_aim);
     if (loadout.missiles_used != 0 || !fire_missile(&loadout,forward_aim)) return false;
     Camera missile_view = {{0,6,-18},{1,0,0},{0,1,0},{0,0,1}};
-    memset(depth,0,sizeof depth);
+    memset(depth,0,(size_t)WIDTH*HEIGHT*sizeof *depth);
     draw_missiles(missile_view,&loadout);
     int trail_pixels = 0;
     for (int i = 0; i < WIDTH*HEIGHT; i++)
@@ -3056,7 +3105,7 @@ static bool smoke_test(const Audio *audio)
     Ship encounter = {.encounter_seed = 19};
     advance_enemies(&encounter,0.02f,0);
     if (encounter.enemies[ENEMY_SLOTS-1].remaining <= 0 ||
-        encounter.encounter_timer > 5.2f) return false;
+        encounter.encounter_timer > 3.10f) return false;
     encounter = (Ship){0};
     if (!fire_missile(&encounter,forward_aim)) return false;
     encounter.enemies[0] = (Enemy){{-2.85f,-0.52f,30},{0,0,-12},10,0};
@@ -3087,7 +3136,7 @@ static bool smoke_test(const Audio *audio)
     Camera solar_view = {.forward = unit(sun_direction)};
     solar_view.right = unit(cross((Vec){0,1,0},solar_view.forward));
     solar_view.up = cross(solar_view.forward,solar_view.right);
-    memset(depth,0,sizeof depth);
+    memset(depth,0,(size_t)WIDTH*HEIGHT*sizeof *depth);
     for (int i = 0; i < WIDTH*HEIGHT; i++) pixels[i] = void_color;
     draw_sun(solar_view,0);
     int solar_center = (HEIGHT/2)*WIDTH+WIDTH/2;
@@ -3104,7 +3153,7 @@ static bool smoke_test(const Audio *audio)
     test_earth.planet.radius = 210;
     uint32_t cloud_frames[2] = {0,0};
     for (int frame = 0; frame < 2; frame++) {
-        memset(depth,0,sizeof depth);
+        memset(depth,0,(size_t)WIDTH*HEIGHT*sizeof *depth);
         for (int i = 0; i < WIDTH*HEIGHT; i++) pixels[i] = void_color;
         draw_sphere(planet_view,&test_earth,frame*8.0f,false);
         draw_sphere(planet_view,&test_earth,frame*8.0f,true);
@@ -3210,7 +3259,7 @@ static bool smoke_test(const Audio *audio)
     Ship saucer_view = {0};
     saucer_view.enemies[0] = (Enemy){{0,0,115},{0,0,40},3,0.2f};
     Camera sight = {{0,16,0},{1,0,0},{0,1,0},{0,0,1}};
-    memset(depth,0,sizeof depth);
+    memset(depth,0,(size_t)WIDTH*HEIGHT*sizeof *depth);
     draw_enemies(sight,&saucer_view,6);
     int rim_pixels = 0;
     for (int i = 0; i < WIDTH*HEIGHT; i++)
@@ -3225,6 +3274,169 @@ static bool smoke_test(const Audio *audio)
     }
     return !ship.dead && !red_dimension && ship.transit == 0 &&
            ship.missiles_used == 2 && ship.shutdowns == 3 && ship.rescued == 2;
+}
+
+typedef struct { const char *name; int width, height; } Quality;
+static const Quality qualities[] = {
+    {"POTATO",480,270}, {"LOW",640,360}, {"HIGH",960,540}, {"ULTRA",1280,720}
+};
+enum { QUALITY_COUNT = sizeof qualities/sizeof qualities[0], DEFAULT_QUALITY = 1 };
+
+static void set_quality(int quality)
+{
+    WIDTH = qualities[quality].width;
+    HEIGHT = qualities[quality].height;
+    focal = HEIGHT*(269.3333f/360);
+}
+
+static SDL_Rect quality_button(int index)
+{
+    return (SDL_Rect){92+index*116,179,108,49};
+}
+
+static const SDL_Rect play_button = {249,257,142,40};
+
+static void menu_label(SDL_Rect box, int y, int size, const char *text, uint32_t color)
+{
+    int width = ((int)strlen(text)*6-1)*size;
+    hud_text(box.x+(box.w-width)/2,y,size,text,color);
+}
+
+static void menu_button(SDL_Rect box, bool active, bool hovered)
+{
+    uint32_t fill = active ? 0x102817 : hovered ? 0x0b1c10 : 0x060d08;
+    uint32_t border = active ? 0xff66e888 : hovered ? 0xff3e9857 : 0xff204c2c;
+    hud_shade(box.x,box.y,box.w,box.h,fill,0.94f);
+    rect(box.x,box.y,box.w,1,border);
+    rect(box.x,box.y+box.h-1,box.w,1,border);
+    rect(box.x,box.y,1,box.h,border);
+    rect(box.x+box.w-1,box.y,1,box.h,border);
+}
+
+static void draw_menu_chase(Camera cam, float time)
+{
+    float pass = floorf(time/3);
+    float phase = time-pass*3;
+    float direction = fmodf(pass,2) < 1 ? 1 : -1;
+    Vec forward = unit((Vec){direction,-0.035f,0.25f});
+    Vec right = unit(cross((Vec){0,1,0},forward));
+    for (int i = 0; i < 5; i++) {
+        float x = -75+phase*355-i*43;
+        if (direction < 0) x = WIDTH-x;
+        if (x < -55 || x > WIDTH+55) continue;
+        float y = 129+7*sinf(phase*2-i*0.52f)+(i%2 ? 9 : -4);
+        float z = 81+i*9;
+        Camera pose = {{(x-WIDTH*0.5f)*z/focal,(HEIGHT*0.5f-y)*z/focal,z},
+                       right,cross(forward,right),forward};
+        if (i == 0) draw_spacefighter(cam,pose,-direction*0.23f,0.93f,time);
+        else draw_enemy_fighter(cam,pose);
+    }
+}
+
+static void draw_launch_menu(int selected, SDL_Point mouse, float time)
+{
+    Camera sky = {{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
+    for (int i = 0; i < WIDTH*HEIGHT; i++) pixels[i] = 0xff000000;
+    memset(depth,0,(size_t)WIDTH*HEIGHT*sizeof *depth);
+    draw_stars(sky,time);
+    for (int comet = 0; comet < 3; comet++) {
+        float speed = 61+comet*13;
+        float path = fmodf(time*speed+comet*111,WIDTH+200);
+        float head = path-95;
+        float altitude = 17+comet*101+path*(comet%2 == 0 ? 0.13f : -0.07f);
+        for (int tail = 56; tail >= 0; tail--) {
+            int x = (int)head-tail;
+            int y = (int)(altitude-tail*(comet%2 == 0 ? 0.13f : -0.07f));
+            if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) continue;
+            float light = 1-tail/57.0f;
+            int index = y*WIDTH+x;
+            pixels[index] = mix_color(pixels[index],0xa6d7f8,light*light*0.87f);
+        }
+    }
+
+    draw_menu_chase(sky,time);
+    center_text(62,5,"STAR FRACTURE",0xff80ff9e);
+    for (int i = 0; i < QUALITY_COUNT; i++) {
+        SDL_Rect box = quality_button(i);
+        bool active = i == selected;
+        menu_button(box,active,SDL_PointInRect(&mouse,&box));
+        menu_label(box,box.y+8,2,qualities[i].name,active ? 0xff8affaa : 0xff68ba77);
+        char dimensions[16];
+        snprintf(dimensions,sizeof dimensions,"%d X %d",qualities[i].width,qualities[i].height);
+        menu_label(box,box.y+32,1,dimensions,active ? 0xff70de89 : 0xff5d9668);
+    }
+    menu_button(play_button,true,SDL_PointInRect(&mouse,&play_button));
+    if (SDL_PointInRect(&mouse,&play_button))
+        rect(play_button.x+1,play_button.y+1,play_button.w-2,play_button.h-2,0xff174323);
+    menu_label(play_button,play_button.y+12,2,"PLAY",0xff9affb1);
+
+}
+
+static bool present_frame(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    if (SDL_UpdateTexture(texture,NULL,pixels,WIDTH*(int)sizeof *pixels) < 0 ||
+        SDL_RenderClear(renderer) < 0 || SDL_RenderCopy(renderer,texture,NULL,NULL) < 0)
+        return false;
+    SDL_RenderPresent(renderer);
+    return true;
+}
+
+static int launch_menu(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    int selected = DEFAULT_QUALITY;
+    SDL_Point mouse = {-1,-1};
+    Uint64 start = SDL_GetPerformanceCounter();
+    for (;;) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_QUIT) return -1;
+            if (event.type == SDL_MOUSEMOTION)
+                mouse = (SDL_Point){event.motion.x,event.motion.y};
+            if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
+                mouse = (SDL_Point){event.button.x,event.button.y};
+                for (int i = 0; i < QUALITY_COUNT; i++) {
+                    SDL_Rect box = quality_button(i);
+                    if (SDL_PointInRect(&mouse,&box)) selected = i;
+                }
+                if (SDL_PointInRect(&mouse,&play_button)) return selected;
+            }
+            if (event.type != SDL_KEYDOWN) continue;
+            SDL_Keycode key = event.key.keysym.sym;
+            if (key == SDLK_ESCAPE) return -1;
+            if (key == SDLK_RETURN || key == SDLK_KP_ENTER) return selected;
+            if (key == SDLK_LEFT) selected = (selected+QUALITY_COUNT-1)%QUALITY_COUNT;
+            if (key == SDLK_RIGHT) selected = (selected+1)%QUALITY_COUNT;
+        }
+        float time = (float)((double)(SDL_GetPerformanceCounter()-start)/SDL_GetPerformanceFrequency());
+        draw_launch_menu(selected,mouse,time);
+        if (!present_frame(renderer,texture)) return -2;
+        SDL_Delay(8);
+    }
+}
+
+static bool quality_smoke_test(void)
+{
+    SDL_Point mouse = {-1,-1};
+    draw_launch_menu(DEFAULT_QUALITY,mouse,0);
+    SDL_Rect low = quality_button(DEFAULT_QUALITY);
+    if (pixels[low.y*WIDTH+low.x] != 0xff66e888) return false;
+    for (int pass = 0; pass < 2; pass++) {
+        draw_launch_menu(DEFAULT_QUALITY,mouse,pass*3+0.95f);
+        int flyby_pixels = 0;
+        for (int i = 0; i < WIDTH*HEIGHT; i++) flyby_pixels += depth[i] > 0.008f;
+        if (flyby_pixels < 25) return false;
+    }
+    Camera camera = {{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
+    for (int i = 0; i < QUALITY_COUNT; i++) {
+        set_quality(i);
+        if (WIDTH*HEIGHT > MAX_PIXELS || WIDTH*9 != HEIGHT*16) return false;
+        // Potato ends with a partial sky block, which must stay within the frame.
+        if (WIDTH*HEIGHT < MAX_PIXELS) pixels[WIDTH*HEIGHT] = 0x12345678;
+        draw_red_sky(camera);
+        if (WIDTH*HEIGHT < MAX_PIXELS && pixels[WIDTH*HEIGHT] != 0x12345678) return false;
+    }
+    set_quality(DEFAULT_QUALITY);
+    return true;
 }
 
 int main(int argc, char **argv)
@@ -3246,26 +3458,40 @@ int main(int argc, char **argv)
         audio.device = SDL_OpenAudioDevice(NULL,0,&format,NULL,0);
         if (audio.device) SDL_PauseAudioDevice(audio.device,0);
     }
-    SDL_Window *window = SDL_CreateWindow(GAME_TITLE,SDL_WINDOWPOS_CENTERED,
+    SDL_Window *window = SDL_CreateWindow("Star Fracture",SDL_WINDOWPOS_CENTERED,
         SDL_WINDOWPOS_CENTERED,1280,720,SDL_WINDOW_RESIZABLE | (test ? SDL_WINDOW_HIDDEN : 0));
     SDL_Renderer *renderer = window ?
         SDL_CreateRenderer(window,-1,SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
     if (window && !renderer) renderer = SDL_CreateRenderer(window,-1,SDL_RENDERER_SOFTWARE);
     SDL_Texture *texture = NULL;
     if (renderer && SDL_RenderSetLogicalSize(renderer,WIDTH,HEIGHT) == 0) {
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"0");
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"linear");
         texture = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
                                     SDL_TEXTUREACCESS_STREAMING,WIDTH,HEIGHT);
     }
     int result = 0;
-    if (!texture) {
+    int chosen = DEFAULT_QUALITY;
+    if (texture && !test) {
+        chosen = launch_menu(renderer,texture);
+        if (chosen >= 0 && chosen != DEFAULT_QUALITY) {
+            SDL_DestroyTexture(texture);
+            set_quality(chosen);
+            texture = NULL;
+            if (SDL_RenderSetLogicalSize(renderer,WIDTH,HEIGHT) == 0)
+                texture = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
+                                            SDL_TEXTUREACCESS_STREAMING,WIDTH,HEIGHT);
+        }
+    }
+    if (!texture || chosen == -2) {
         fprintf(stderr,"Display setup failed: %s\n", SDL_GetError());
         result = 1;
-    } else {
+    } else if (chosen >= 0) {
         Ship ship = {.encounter_seed = (uint32_t)SDL_GetPerformanceCounter()};
         bool running = true;
         Uint64 previous = SDL_GetPerformanceCounter();
         float time = 0, next_title = 0, orbit = 0, mouse_orbit = 0, elevation = 0;
+        float fps_seconds = 0;
+        int fps_frames = 0, fps = 0;
         if (!test) SDL_SetRelativeMouseMode(SDL_TRUE);
         update_title(window,&ship,&audio,time);
         while (running) {
@@ -3307,7 +3533,8 @@ int main(int argc, char **argv)
             }
             if (!running) break;
             Uint64 now = SDL_GetPerformanceCounter();
-            float dt = fminf(0.035f,(float)((double)(now-previous)/SDL_GetPerformanceFrequency()));
+            float frame_seconds = (float)((double)(now-previous)/SDL_GetPerformanceFrequency());
+            float dt = fminf(0.035f,frame_seconds);
             previous = now;
             time += dt;
             const Uint8 *keys = SDL_GetKeyboardState(NULL);
@@ -3336,19 +3563,31 @@ int main(int argc, char **argv)
                 throttle > 0 ? 0.75f : fmaxf(0,ship.speed)/410;
             queue_audio(&audio,ship.dead ? 0 : flame);
             draw_frame(&ship,flame,time,camera);
-            if (SDL_UpdateTexture(texture,NULL,pixels,WIDTH*(int)sizeof *pixels) < 0 ||
-                SDL_RenderClear(renderer) < 0 || SDL_RenderCopy(renderer,texture,NULL,NULL) < 0) {
+            fps_seconds += frame_seconds;
+            fps_frames++;
+            if (fps_seconds >= 0.35f) {
+                fps = (int)lroundf(fps_frames/fps_seconds);
+                fps_frames = 0;
+                fps_seconds = 0;
+            }
+            char label[32];
+            if (fps > 0) snprintf(label,sizeof label,"%d FPS",fps);
+            else snprintf(label,sizeof label,"-- FPS");
+            int scale = HEIGHT >= 540 ? 2 : 1;
+            int width = ((int)strlen(label)*6-1)*scale;
+            hud_shade(WIDTH-width-19,9,width+10,7*scale+8,0x000000,0.70f);
+            hud_text(WIDTH-width-14,13,scale,label,0xff80ff9e);
+            if (!present_frame(renderer,texture)) {
                 fprintf(stderr,"Rendering failed: %s\n", SDL_GetError());
                 result = 1;
                 break;
             }
-            SDL_RenderPresent(renderer);
             if (time >= next_title) {
                 update_title(window,&ship,&audio,time);
                 next_title = time+0.2f;
             }
             if (test) {
-                result = smoke_test(&audio) ? 0 : 1;
+                result = smoke_test(&audio) && quality_smoke_test() ? 0 : 1;
                 puts(result ? "Smoke test failed" : "Smoke test passed");
                 break;
             }

@@ -9,6 +9,8 @@ make
 ./build/stellar
 ```
 
+Choose a resolution on the launch screen, then select **Play**. **Low** (640 × 360) is selected by default. The other presets are Potato (480 × 270), High (960 × 540), and Ultra (1280 × 720).
+
 Look below and to the left from spawn for the black hole’s bright ring. Steer into its dark center with WASD. Hold Shift to reach it faster. After the transit, turn the jet around and fly through the black hole again to return.
 
 Drifting astronauts have teal rescue markers. Fly close to pick them up and check the **RESCUED** counter on the flight HUD.
