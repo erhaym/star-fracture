@@ -1,11 +1,11 @@
 # Stellar
 
-Stellar is a standalone variant of Star Fracture. It adds a black hole that leads to a second universe.
+Stellar is the default edition of Star Fracture. A two-way black hole connects its two dimensions.
 
 From the project root, build and run with a C11 compiler, Make, pkg-config, and the SDL2 development libraries.
 
 ```sh
-make stellar
+make
 ./build/stellar
 ```
 
