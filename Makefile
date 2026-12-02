@@ -3,6 +3,8 @@ CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 SDL_CFLAGS := $(shell pkg-config --cflags sdl2)
 SDL_LIBS := $(shell pkg-config --libs sdl2)
 
+.DEFAULT_GOAL := stellar
+
 .PHONY: all star-fracture stellar test clean
 all: star-fracture stellar
 
