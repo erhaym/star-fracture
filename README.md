@@ -1,6 +1,6 @@
 # Star Fracture
 
-![Stellar gameplay preview](assets/stellar-preview.png)
+![Stellar gameplay preview](assets/stellar-hangar-preview.png)
 
 Star Fracture is written in C. Its software renderer draws the 3D scene, and SDL2 handles the window, input, and audio.
 
