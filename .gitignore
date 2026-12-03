@@ -1,6 +1,7 @@
 *.md
 !/README.md
 !/docs/stellar.md
+!/docs/dogfight-pilots.md
 
 # Local tooling and credentials
 /.agents/

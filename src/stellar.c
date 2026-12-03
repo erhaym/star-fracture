@@ -30,8 +30,15 @@ enum { MISSILE_CAPACITY = 12, MISSILE_SLOTS = 24 };
 enum { MISSILE_FREE, MISSILE_FLYING, MISSILE_IMPACT };
 static const float reload_seconds = 1.1f;
 typedef struct { Vec pos, velocity; float age; int state; } Missile;
-enum { ENEMY_SLOTS = 8 };
-typedef struct { Vec pos, velocity; float remaining, phase; } Enemy;
+enum { ENEMY_SLOTS = 8, DOGFIGHT_ENEMY_LIMIT = 4, HOSTILE_SHOT_SLOTS = 24 };
+typedef struct {
+    Vec pos, velocity;
+    float remaining, phase, cooldown;
+    Vec break_direction;
+    float break_time, bank;
+} Enemy;
+typedef struct { Vec pos, velocity; float remaining; } HostileShot;
+typedef struct { Vec pos; float started; bool active; } EnemyBlast;
 enum { ASTRONAUT_SLOTS = 4 };
 typedef struct { Vec pos, velocity; float remaining, spin; } Astronaut;
 typedef struct {
@@ -41,7 +48,7 @@ typedef struct {
     float pitch_lag, pitch_thrust, elevator;
     bool yaw_commanded, pitch_commanded;
     float speed, aileron;
-    bool dead;
+    bool dead, dogfight;
     float crash_time;
     Vec crash_normal, crash_velocity;
     float speed_history[SPEED_SAMPLES], sample_clock;
@@ -50,6 +57,11 @@ typedef struct {
     unsigned missiles_used;
     float fire_cooldown, reload_time;
     Enemy enemies[ENEMY_SLOTS];
+    EnemyBlast enemy_blasts[ENEMY_SLOTS];
+    unsigned next_enemy_blast;
+    HostileShot hostile_shots[HOSTILE_SHOT_SLOTS];
+    Vec frame_motion;
+    float hit_flash;
     unsigned shutdowns;
     uint32_t encounter_seed;
     float encounter_timer;
@@ -58,6 +70,12 @@ typedef struct {
     float rescue_timer;
     float transit;
 } Ship;
+
+static Ship new_flight(bool dogfight, uint32_t seed)
+{
+    return (Ship){.dogfight = dogfight, .encounter_seed = seed,
+                  .encounter_timer = dogfight ? 5.0f : 0};
+}
 
 static const Vec sun_direction = {-0.42f,0.66f,-0.62f};
 static const float sun_radius = 0.17f;
@@ -360,7 +378,8 @@ typedef struct {
     SDL_AudioDeviceID device;
     uint64_t samples;
     float engine_phase, engine_level;
-    int impact, restart, missile_launch, missile_hit, rescue;
+    int impact, restart, missile_launch, missile_hit, rescue, turbulence;
+    float turbulence_noise;
     uint32_t noise;
     Radio radio;
 } Audio;
@@ -472,6 +491,12 @@ static void synthesize(Audio *audio, float out[AUDIO_BLOCK], float thrust)
         if (audio->impact > 0) {
             float left = (float)audio->impact--/(AUDIO_RATE/2);
             effects += left*left*(0.33f*noise+0.21f*sinf(2*pi*(50*left+20)*left));
+        }
+        if (audio->turbulence > 0) {
+            float left = (float)audio->turbulence--/(AUDIO_RATE/2);
+            audio->turbulence_noise = approach(audio->turbulence_noise,noise,0.12f);
+            float rattle = 0.48f+0.52f*fabsf(sinf(2*pi*19*t));
+            effects += left*left*rattle*(0.39f*audio->turbulence_noise+0.13f*sinf(2*pi*62*t));
         }
         if (audio->restart > 0) {
             float left = (float)audio->restart--/(AUDIO_RATE/5);
@@ -1248,12 +1273,24 @@ static void ship_face(Camera cam, Vec a, Vec b, Vec c, uint32_t color)
     triangle(cam,a,b,c,shade(color,light));
 }
 
+static bool hostile_livery;
+
+static uint32_t fighter_finish(uint32_t paint)
+{
+    if (!hostile_livery) return paint;
+    if (paint == 0xd2d7d4) return 0xdc641d;
+    float brightness = ((paint >> 16)&255)/255.0f;
+    return brightness > 0.72f ? mix_color(0x12141a,0x353942,brightness)
+                               : mix_color(0x3d1c10,0xdb651e,brightness);
+}
+
 static void aircraft_quad(Camera cam, Camera pose, Vec a, Vec b, Vec c, Vec d, uint32_t color)
 {
     a = model_point(pose,a);
     b = model_point(pose,b);
     c = model_point(pose,c);
     d = model_point(pose,d);
+    color = fighter_finish(color);
     ship_face(cam,a,b,c,color);
     ship_face(cam,a,c,d,color);
 }
@@ -1332,6 +1369,7 @@ static void draw_fighter_curve(Camera cam, Camera pose, const FighterSection *se
                 float patina = 0.97f+0.026f*sinf(section*1.72f+i*0.52f);
                 color = shade(color,section == 10 ? patina*0.88f : patina);
             }
+            if (!glass) color = fighter_finish(color);
             float a[] = {rear[i].light,rear[i+1].light,front[i+1].light};
             float b[] = {rear[i].light,front[i+1].light,front[i].light};
             triangle_shaded(cam,rear[i].point,rear[i+1].point,front[i+1].point,color,a);
@@ -2038,7 +2076,7 @@ static int enemy_contact(const Ship *ship, Vec start, Vec direction, float maxim
         if (enemy->remaining <= 0) continue;
         Vec offset = sub(enemy->pos,start);
         float along = dot(offset,direction);
-        float radius = red_dimension ? 12 : 7;
+        float radius = red_dimension && !ship->dogfight ? 12 : 7;
         float chord = radius*radius-dot(offset,offset)+along*along;
         if (chord < 0) continue;
         float half = sqrtf(chord);
@@ -2057,6 +2095,44 @@ static float encounter_random(Ship *ship)
     return (ship->encounter_seed >> 8)/16777216.0f;
 }
 
+static bool move_enemy(Ship *ship, Enemy *enemy, Vec motion, float time)
+{
+    Vec relative_start = add(sub(enemy->pos,ship->pos),ship->frame_motion);
+    Vec relative_motion = sub(motion,ship->frame_motion);
+    float closest = clamp(-dot(relative_start,relative_motion)/
+                          fmaxf(dot(relative_motion,relative_motion),0.0001f),0,1);
+    Vec gap = add(relative_start,mul(relative_motion,closest));
+    float radius = red_dimension && !ship->dogfight ? 16 : 9;
+    bool ram = !ship->dead && dot(gap,gap) <= radius*radius;
+
+    // Sample the traveled path so small obstacles cannot slip between frame endpoints.
+    int steps = (int)fmaxf(1,ceilf(length(motion)/4));
+    for (int step = 0; step <= steps; step++) {
+        float fraction = (float)step/steps;
+        Vec point = add(enemy->pos,mul(motion,ram ? fminf(fraction,closest) : fraction));
+        bool blocked = hangar_distance(point,NULL) < 6;
+        for (size_t i = 0; i < body_count && !blocked; i++)
+            blocked = body_distance(&bodies[i],point,time) < 8;
+        if (ram && fraction >= closest && !blocked) {
+            Vec normal = unit(mul(gap,-1));
+            if (dot(normal,normal) < 0.1f) normal = mul(orientation(ship).forward,-1);
+            ship->pos = sub(ship->pos,mul(ship->frame_motion,1-closest));
+            ship->crash_normal = normal;
+            ship->crash_velocity = mul(orientation(ship).forward,ship->speed);
+            ship->speed = 0;
+            ship->dead = true;
+        }
+        if (blocked || (ram && fraction >= closest)) {
+            ship->enemy_blasts[ship->next_enemy_blast++%ENEMY_SLOTS] =
+                (EnemyBlast){point,time,true};
+            enemy->remaining = 0;
+            return false;
+        }
+    }
+    enemy->pos = add(enemy->pos,motion);
+    return true;
+}
+
 static void advance_enemies(Ship *ship, float dt, float time)
 {
     int available = -1;
@@ -2069,12 +2145,9 @@ static void advance_enemies(Ship *ship, float dt, float time)
             continue;
         }
         Vec drift = {0,9*cosf(time*1.6f+enemy->phase),0};
-        enemy->pos = add(enemy->pos,mul(add(enemy->velocity,drift),dt));
-        for (size_t j = 0; j < body_count; j++) {
-            if (body_distance(&bodies[j],enemy->pos,time) > 0) continue;
-            enemy->remaining = 0;
+        if (!move_enemy(ship,enemy,mul(add(enemy->velocity,drift),dt),time)) {
+            if (ship->dead) return;
             available = i;
-            break;
         }
     }
     if (ship->dead || fabsf(ship->speed) < 1.0f) return;
@@ -2096,7 +2169,7 @@ static void advance_enemies(Ship *ship, float dt, float time)
     float crossing = 24+encounter_random(ship)*30;
     Vec velocity = add(mul(pose.right,-side*crossing),
                        mul(pose.forward,-28+encounter_random(ship)*57));
-    ship->enemies[available] = (Enemy){spawn,velocity,11,encounter_random(ship)*2*pi};
+    ship->enemies[available] = (Enemy){.pos = spawn, .velocity = velocity, .remaining = 11, .phase = encounter_random(ship)*2*pi};
 }
 
 static bool clear_rescue_space(Vec position, float time, float clearance)
@@ -2106,6 +2179,155 @@ static bool clear_rescue_space(Vec position, float time, float clearance)
     Vec portal;
     return !portal_position(&portal) ||
            length(sub(portal,position)) > portal_radius+clearance;
+}
+
+static const float hostile_shot_speed = 800;
+
+static Vec hostile_fire_solution(Vec offset, Vec target_velocity)
+{
+    float closing = hostile_shot_speed*hostile_shot_speed-dot(target_velocity,target_velocity);
+    float along = dot(offset,target_velocity);
+    float intercept = (along+sqrtf(along*along+closing*dot(offset,offset)))/closing;
+    return unit(add(offset,mul(target_velocity,intercept)));
+}
+
+static bool enemy_route_clear(Vec position, Vec direction, float lookahead, float time)
+{
+    for (int step = 1; step <= 2; step++) {
+        Vec point = add(position,mul(direction,lookahead*step*0.5f));
+        if (hangar_distance(point,NULL) < 22 || !clear_rescue_space(point,time,25))
+            return false;
+    }
+    return true;
+}
+
+static Vec enemy_course(const Enemy *enemy, Vec heading, Vec goal, float time)
+{
+    float lookahead = 45+length(enemy->velocity)*0.45f;
+    if (enemy_route_clear(enemy->pos,heading,lookahead,time) &&
+        enemy_route_clear(enemy->pos,goal,lookahead,time)) return goal;
+    Vec up = fabsf(heading.y) < 0.85f ? (Vec){0,1,0} : (Vec){0,0,1};
+    Vec right = unit(cross(up,heading));
+    up = cross(heading,right);
+    Vec escape[] = {right,mul(right,-1),up,mul(up,-1),mul(heading,-1)};
+    Vec best = escape[4];
+    float score = -2;
+    for (size_t i = 0; i < sizeof escape/sizeof escape[0]; i++) {
+        Vec course = unit(add(escape[i],mul(heading,0.25f)));
+        float alignment = dot(course,goal);
+        if (alignment <= score || !enemy_route_clear(enemy->pos,course,lookahead,time)) continue;
+        score = alignment;
+        best = course;
+    }
+    return best;
+}
+
+static bool advance_dogfight(Ship *ship, float dt, float time)
+{
+    bool hit = false;
+    ship->hit_flash = fmaxf(0,ship->hit_flash-dt);
+    for (int i = 0; i < HOSTILE_SHOT_SLOTS; i++) {
+        HostileShot *shot = &ship->hostile_shots[i];
+        if (shot->remaining <= 0) continue;
+        float step = fminf(dt,shot->remaining);
+        Vec shot_motion = mul(shot->velocity,step);
+        Vec start = add(sub(shot->pos,ship->pos),ship->frame_motion);
+        Vec player_motion = dt > 0 ? mul(ship->frame_motion,step/dt) : (Vec){0};
+        Vec sweep = sub(shot_motion,player_motion);
+        float closest = clamp(-dot(start,sweep)/fmaxf(dot(sweep,sweep),0.0001f),0,1);
+        Vec gap = add(start,mul(sweep,closest));
+        if (!ship->dead && dot(gap,gap) <= 5.2f*5.2f) {
+            shot->remaining = 0;
+            ship->hit_flash = 0.42f;
+            hit = true;
+        } else {
+            shot->remaining -= dt;
+            shot->pos = add(shot->pos,shot_motion);
+        }
+    }
+    if (ship->dead) return false;
+
+    Camera player = orientation(ship);
+    Vec player_velocity = dt > 0 ? mul(ship->frame_motion,1/dt) : (Vec){0};
+    int available = -1;
+    for (int i = 0; i < DOGFIGHT_ENEMY_LIMIT; i++) {
+        Enemy *enemy = &ship->enemies[i];
+        Vec offset = sub(ship->pos,enemy->pos);
+        float distance = length(offset);
+        if (enemy->remaining <= 0 || distance > 1800) {
+            enemy->remaining = 0;
+            available = i;
+            continue;
+        }
+        Vec heading = unit(enemy->velocity);
+        Vec aim = hostile_fire_solution(offset,player_velocity);
+        Vec closing = sub(enemy->velocity,player_velocity);
+        float time_to_pass = dot(offset,closing)/fmaxf(dot(closing,closing),1);
+        Vec pass_gap = sub(offset,mul(closing,time_to_pass));
+        bool collision_course = time_to_pass >= 0 && time_to_pass < 0.28f &&
+                                dot(pass_gap,pass_gap) < 22*22;
+        enemy->break_time = fmaxf(0,enemy->break_time-dt);
+        if (collision_course || (enemy->break_time == 0 && distance < 52)) {
+            Vec lateral = sub(pass_gap,mul(heading,dot(pass_gap,heading)));
+            if (dot(lateral,lateral) > 4) {
+                lateral = unit(mul(lateral,-1));
+            } else {
+                lateral = unit(cross(player.up,heading));
+                if (dot(lateral,lateral) < 0.1f) lateral = player.right;
+                if (sinf(enemy->phase) < 0) lateral = mul(lateral,-1);
+            }
+            enemy->break_direction = unit(add(mul(heading,0.35f),lateral));
+            enemy->break_time = 0.75f+0.20f*fabsf(sinf(enemy->phase));
+        }
+        Vec goal = enemy->break_time > 0 ? enemy->break_direction : aim;
+        // A predicted collision with the player takes priority over terrain routing.
+        if (!collision_course) goal = enemy_course(enemy,heading,goal,time);
+        Vec turn = sub(goal,mul(heading,dot(heading,goal)));
+        if (dot(turn,turn) < 0.0001f) {
+            Vec axis = fabsf(heading.y) < 0.85f ? (Vec){0,1,0} : (Vec){0,0,1};
+            turn = cross(axis,heading);
+        }
+        float turn_rate = collision_course ? 4.3f : 2.35f;
+        float angle = fminf(acosf(clamp(dot(heading,goal),-1,1)),turn_rate*dt);
+        Vec wing_axis = unit(cross(player.up,heading));
+        enemy->bank = approach(enemy->bank,-0.75f*dot(unit(turn),wing_axis)*
+                               clamp(angle/fmaxf(dt,0.0001f),0,1),1-expf(-5*dt));
+        heading = unit(add(mul(heading,cosf(angle)),mul(unit(turn),sinf(angle))));
+        float target_speed = clamp(fabsf(ship->speed)+distance*0.45f,115,365);
+        float speed = approach(length(enemy->velocity),collision_course ? 100 : target_speed,
+                               1-expf(-(collision_course ? 4.5f : 1.9f)*dt));
+        enemy->velocity = mul(heading,speed);
+        if (!move_enemy(ship,enemy,mul(enemy->velocity,dt),time)) {
+            if (ship->dead) return hit;
+            available = i;
+            continue;
+        }
+        enemy->cooldown -= dt;
+        aim = hostile_fire_solution(sub(ship->pos,enemy->pos),player_velocity);
+        if (enemy->break_time > 0 || enemy->cooldown > 0 || distance > 560 ||
+            dot(heading,aim) < 0.985f) continue;
+        Vec muzzle = add(enemy->pos,mul(heading,6.6f));
+        Vec obstruction;
+        if (missile_contact(muzzle,aim,distance,time,&obstruction)) continue;
+        for (int j = 0; j < HOSTILE_SHOT_SLOTS; j++) {
+            if (ship->hostile_shots[j].remaining > 0) continue;
+            ship->hostile_shots[j] = (HostileShot){muzzle,mul(aim,hostile_shot_speed),0.8f};
+            enemy->cooldown = 0.55f+encounter_random(ship)*0.4f;
+            break;
+        }
+    }
+
+    ship->encounter_timer -= dt;
+    if (available < 0 || ship->encounter_timer > 0) return hit;
+    float side = encounter_random(ship) < 0.5f ? -1 : 1;
+    Vec spawn = model_point(player,(Vec){side*(65+encounter_random(ship)*125),
+        (encounter_random(ship)-0.25f)*170,370+encounter_random(ship)*160});
+    ship->encounter_timer = 0.45f;
+    if (!clear_rescue_space(spawn,time,35) || hangar_distance(spawn,NULL) < 20) return hit;
+    ship->enemies[available] = (Enemy){.pos = spawn, .velocity = mul(unit(sub(ship->pos,spawn)),145), .remaining = 1,
+        .phase = encounter_random(ship)*2*pi, .cooldown = 0.6f};
+    ship->encounter_timer = 2.2f+encounter_random(ship)*1.3f;
+    return hit;
 }
 
 static bool advance_astronauts(Ship *ship, float dt, float time)
@@ -2222,6 +2444,9 @@ static void advance_transit(Ship *ship, float dt, float time)
         update_bodies(time);
         memset(ship->missiles,0,sizeof ship->missiles);
         memset(ship->enemies,0,sizeof ship->enemies);
+        memset(ship->enemy_blasts,0,sizeof ship->enemy_blasts);
+        memset(ship->hostile_shots,0,sizeof ship->hostile_shots);
+        ship->hit_flash = 0;
         memset(ship->astronauts,0,sizeof ship->astronauts);
         ship->encounter_timer = 4;
         ship->rescue_timer = 2;
@@ -2247,6 +2472,7 @@ static float angular_step(float *rate, float target, float acceleration,
 static void fly(Ship *ship, float steer, float climb, float roll, int throttle, bool boost,
                 bool brake, float dt, float time)
 {
+    ship->frame_motion = (Vec){0};
     if (ship->transit > 0) {
         advance_transit(ship,dt,time);
         return;
@@ -2283,7 +2509,8 @@ static void fly(Ship *ship, float steer, float climb, float roll, int throttle, 
     Vec direction = sub(mul(pose.forward,cosf(ship->pitch_lag)),
                         mul(pose.up,sinf(ship->pitch_lag)));
     Vec velocity = mul(direction,ship->speed);
-    Vec next = add(ship->pos,mul(velocity,dt));
+    ship->frame_motion = mul(velocity,dt);
+    Vec next = add(ship->pos,ship->frame_motion);
     Vec old_position = next;
     rebase(&next);
     Vec shift = sub(next,old_position);
@@ -2294,6 +2521,12 @@ static void fly(Ship *ship, float steer, float climb, float roll, int throttle, 
         for (int i = 0; i < ENEMY_SLOTS; i++)
             if (ship->enemies[i].remaining > 0)
                 ship->enemies[i].pos = add(ship->enemies[i].pos,shift);
+        for (int i = 0; i < ENEMY_SLOTS; i++)
+            if (ship->enemy_blasts[i].active)
+                ship->enemy_blasts[i].pos = add(ship->enemy_blasts[i].pos,shift);
+        for (int i = 0; i < HOSTILE_SHOT_SLOTS; i++)
+            if (ship->hostile_shots[i].remaining > 0)
+                ship->hostile_shots[i].pos = add(ship->hostile_shots[i].pos,shift);
         for (int i = 0; i < ASTRONAUT_SLOTS; i++)
             if (ship->astronauts[i].remaining > 0)
                 ship->astronauts[i].pos = add(ship->astronauts[i].pos,shift);
@@ -2533,9 +2766,14 @@ static void draw_enemies(Camera cam, const Ship *ship, float time)
         Vec view = camera_point(cam,enemy->pos);
         if (!world_visible(view,14)) continue;
         Vec forward = unit(enemy->velocity);
-        Vec right = unit(cross((Vec){0,1,0},forward));
+        Vec vertical = fabsf(forward.y) > 0.98f ? (Vec){0,0,1} : (Vec){0,1,0};
+        Vec right = unit(cross(vertical,forward));
         Camera pose = {enemy->pos,right,cross(forward,right),forward};
-        if (red_dimension) {
+        if (ship->dogfight) {
+            hostile_livery = true;
+            draw_spacefighter(cam,pose,enemy->bank,0.75f,time);
+            hostile_livery = false;
+        } else if (red_dimension) {
             float tilt = 0.21f*sinf(time*1.65f+enemy->phase);
             pose.right = add(mul(right,cosf(tilt)),mul(pose.up,sinf(tilt)));
             pose.up = cross(forward,pose.right);
@@ -2555,6 +2793,18 @@ static void draw_enemies(Camera cam, const Ship *ship, float time)
         rect(x-radius,y-radius,1,4,color);
         rect(x+radius-3,y+radius,4,1,color);
         rect(x+radius,y+radius-3,1,4,color);
+    }
+}
+
+static void draw_hostile_shots(Camera cam, const Ship *ship)
+{
+    for (int i = 0; i < HOSTILE_SHOT_SLOTS; i++) {
+        const HostileShot *shot = &ship->hostile_shots[i];
+        if (shot->remaining <= 0) continue;
+        Vec tail = sub(shot->pos,mul(shot->velocity,0.019f));
+        Vec edge = mul(unit(cross(shot->velocity,sub(cam.eye,shot->pos))),0.45f);
+        triangle(cam,add(tail,edge),sub(tail,edge),shot->pos,0xffff6535);
+        triangle(cam,add(shot->pos,edge),sub(shot->pos,edge),tail,0xffffb274);
     }
 }
 
@@ -2723,12 +2973,14 @@ static void draw_missiles(Camera cam, const Ship *ship)
 }
 
 static const unsigned char hud_glyphs[128][7] = {
+    ['(']={2,4,8,8,8,4,2}, [')']={8,4,2,2,2,4,8},
     ['A']={14,17,17,31,17,17,17}, ['B']={30,17,17,30,17,17,30},
     ['C']={15,16,16,16,16,16,15}, ['F']={31,16,16,30,16,16,16},
     ['Q']={14,17,17,17,21,18,13}, ['X']={17,17,10,4,10,17,17},
     ['D']={30,17,17,17,17,17,30}, ['E']={31,16,16,30,16,16,31},
     ['G']={14,17,16,23,17,17,15}, ['H']={17,17,17,31,17,17,17},
-    ['I']={14,4,4,4,4,4,14}, ['L']={16,16,16,16,16,16,31},
+    ['I']={14,4,4,4,4,4,14}, ['K']={17,18,20,24,20,18,17},
+    ['L']={16,16,16,16,16,16,31},
     ['N']={17,25,25,21,19,19,17}, ['O']={14,17,17,17,17,17,14},
     ['P']={30,17,17,30,16,16,16}, ['R']={30,17,17,30,20,18,17},
     ['S']={15,16,16,14,1,1,30}, ['T']={31,4,4,4,4,4,4},
@@ -2764,7 +3016,7 @@ static void instrument_text(int x, int y, int scale, const char *message, uint32
     static const unsigned char glyphs[128][5] = {
         ['B']={14,9,14,9,14}, ['C']={7,8,8,8,7}, ['D']={14,9,9,9,14},
         ['E']={15,8,14,8,15}, ['G']={7,8,11,9,7}, ['H']={9,9,15,9,9},
-        ['I']={7,2,2,2,7}, ['L']={8,8,8,8,15}, ['M']={9,15,15,9,9},
+        ['I']={7,2,2,2,7}, ['K']={9,10,12,10,9}, ['L']={8,8,8,8,15}, ['M']={9,15,15,9,9},
         ['N']={9,13,11,9,9},
         ['O']={6,9,9,9,6}, ['P']={14,9,14,8,8}, ['R']={14,9,14,10,9},
         ['S']={7,8,6,1,14}, ['T']={15,6,6,6,6}, ['U']={9,9,9,9,6},
@@ -2875,16 +3127,19 @@ static void draw_flight_hud(const Ship *ship, float flame)
 {
     const uint32_t dim = 0xff789ca5, readout = 0xffc1e6e9, warm = 0xffffcc83;
     const int panel_x = 11, panel_y = HEIGHT-72;
-    hud_frame(panel_x,panel_y-19,124,80);
+    int panel_top = ship->dogfight ? 10 : 19;
+    hud_frame(panel_x,panel_y-panel_top,124,61+panel_top);
     char score[16];
     snprintf(score,sizeof score,"%03u",ship->shutdowns);
-    instrument_text(panel_x+6,panel_y-5,1,"SHUTDOWNS",dim);
+    instrument_text(panel_x+6,panel_y-5,1,"KILLS",dim);
     instrument_text(panel_x+61,panel_y-5,1,score,readout);
-    snprintf(score,sizeof score,"%03u",ship->rescued);
-    instrument_text(panel_x+6,panel_y-14,1,"RESCUED",dim);
-    instrument_text(panel_x+61,panel_y-14,1,score,readout);
+    if (!ship->dogfight) {
+        snprintf(score,sizeof score,"%03u",ship->rescued);
+        instrument_text(panel_x+6,panel_y-14,1,"RESCUED",dim);
+        instrument_text(panel_x+61,panel_y-14,1,score,readout);
+    }
     if (fmaxf(fabsf(ship->yaw_thrust),fabsf(ship->pitch_thrust)) > 0.03f)
-        instrument_text(panel_x+99,panel_y-14,1,"RCS",0xff80dce5);
+        instrument_text(panel_x+99,panel_y-5,1,"RCS",0xff80dce5);
     instrument_text(panel_x+6,panel_y+9,1,"SPD",dim);
     char speed[8], attitude[32], heading[12];
     snprintf(speed,sizeof speed,"%+04d",(int)lroundf(ship->speed));
@@ -3249,6 +3504,14 @@ static void draw_flight_scene(const Ship *ship, Camera cam, float time)
     draw_enemies(cam,ship,time);
     draw_astronauts(cam,ship,time);
     draw_missiles(cam,ship);
+    if (ship->dogfight) draw_hostile_shots(cam,ship);
+}
+
+static void draw_enemy_blasts(Camera cam, const Ship *ship, float time)
+{
+    for (int i = 0; i < ENEMY_SLOTS; i++)
+        if (ship->enemy_blasts[i].active)
+            draw_explosion(cam,ship->enemy_blasts[i].pos,time-ship->enemy_blasts[i].started);
 }
 
 static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
@@ -3269,6 +3532,7 @@ static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
             memcpy(depth,crash_depth,(size_t)WIDTH*HEIGHT*sizeof *crash_depth);
         }
         draw_ship_crash(crash_camera,ship);
+        draw_enemy_blasts(crash_camera,ship,time);
         if (ship->crash_time >= 0.48f && fmodf(ship->crash_time-0.48f,0.9f) < 0.58f)
             center_text(62,4,"YOU ARE DEAD",0xffff755e);
         if (ship->crash_time >= 0.48f)
@@ -3286,6 +3550,7 @@ static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
         }
     }
     draw_flight_scene(ship,cam,time);
+    draw_enemy_blasts(cam,ship,time);
     Camera pose = orientation(ship);
     draw_fighter(cam,pose,ship->aileron,flame,time,ship->transit > 0 ? NULL : ship);
     if (ship->transit > 0) {
@@ -3298,6 +3563,11 @@ static void draw_frame(const Ship *ship, float flame, float time, Camera cam)
     rect(WIDTH/2+6,HEIGHT/2,4,1,dim);
     rect(WIDTH/2,HEIGHT/2-9,1,4,dim);
     rect(WIDTH/2,HEIGHT/2+6,1,4,dim);
+    if (ship->hit_flash > 0) {
+        float fade = ship->hit_flash/0.42f;
+        for (int i = 0; i < WIDTH*HEIGHT; i++)
+            pixels[i] = mix_color(pixels[i],0xdb231c,0.19f*fade*fade);
+    }
     prepare_visor();
     visor_active = true;
     draw_flight_hud(ship,flame);
@@ -3330,7 +3600,8 @@ static void update_title(SDL_Window *window, const Ship *ship, const Audio *audi
                   length(sub(ship->pos,portal)));
     char title[270];
     snprintf(title,sizeof title,
-             GAME_TITLE "  |  %s%s  |  %+.0f u/s  |  %s  |  Z S pitch / Q D yaw / A E roll / Shift boost / R reset / F radio %s",
+             GAME_TITLE "  |  %s%s%s  |  %+.0f u/s  |  %s  |  Z S pitch / Q D yaw / A E roll / Shift boost / R reset / F radio %s",
+             ship->dogfight ? "Dogfight (Beta)  |  " : "",
              red_dimension ? "Red dimension" : "Default dimension",navigation,
              ship->speed,target,audio->radio.enabled ? "on" : "off");
     SDL_SetWindowTitle(window,title);
@@ -3446,10 +3717,74 @@ static bool smoke_test(const Audio *audio)
     record_speed(&turning,0.10f);
     if (turning.next_sample != 1 || turning.speed_history[0] != 205) return false;
     draw_flight_hud(&turning,1.35f);
+    int kills_k = (HEIGHT-77)*WIDTH+17;
+    int rescued_r = (HEIGHT-86)*WIDTH+17;
+    if (pixels[kills_k] != 0xff789ca5 || pixels[rescued_r] != 0xff789ca5) return false;
+    turning.dogfight = true;
+    pixels[rescued_r] = 0xff000000;
+    draw_flight_hud(&turning,1.35f);
+    if (pixels[kills_k] != 0xff789ca5 || pixels[rescued_r] != 0xff000000) return false;
     if (pixels[(HEIGHT-52)*WIDTH+WIDTH-49] != 0xfff0cc92 ||
         pixels[(HEIGHT-34)*WIDTH+48] != 0xffffcc83 ||
         pixels[(HEIGHT-67+speed_graph_y(205))*WIDTH+127] != 0xffb7e5df ||
         pixels[(HEIGHT-22)*WIDTH+69+3*(MISSILE_CAPACITY-1)] != 0xff7dced7) return false;
+
+    Ship ram = {.dogfight = true, .pos = {0,0,85}, .frame_motion = {0,0,20}};
+    ram.enemies[0] = (Enemy){.pos = {0,0,95}, .velocity = {0,0,-200}, .remaining = 1};
+    if (move_enemy(&ram,&ram.enemies[0],(Vec){0,0,-40},0) || !ram.dead ||
+        ram.enemies[0].remaining > 0 || !ram.enemy_blasts[0].active) return false;
+
+    Ship grace = new_flight(true,51);
+    for (int second = 0; second < 5; second++)
+        advance_dogfight(&grace,second == 4 ? 0.9f : 1.0f,(float)second);
+    if (grace.encounter_seed != 51 || grace.encounter_timer <= 0) return false;
+    for (int i = 0; i < ENEMY_SLOTS; i++)
+        if (grace.enemies[i].remaining > 0) return false;
+    advance_dogfight(&grace,0.11f,5.01f);
+    if (grace.encounter_seed == 51) return false;
+    for (int i = 0; i < DOGFIGHT_ENEMY_LIMIT; i++)
+        grace.enemies[i] = (Enemy){.pos = {0,0,400+i*30}, .velocity = {0,0,-140}, .remaining = 1, .cooldown = 5};
+    grace.encounter_timer = 0;
+    uint32_t full_seed = grace.encounter_seed;
+    advance_dogfight(&grace,0,5.02f);
+    if (grace.encounter_seed != full_seed) return false;
+    for (int i = DOGFIGHT_ENEMY_LIMIT; i < ENEMY_SLOTS; i++)
+        if (grace.enemies[i].remaining > 0) return false;
+
+    Vec lead = hostile_fire_solution((Vec){0,0,400},(Vec){200,0,0});
+    if (fabsf(lead.x*hostile_shot_speed-200) > 0.01f || lead.z < 0.95f) return false;
+    Ship pass = {.dogfight = true, .pos = {0,0,180}, .encounter_timer = 10};
+    pass.enemies[0] = (Enemy){.pos = {0,0,270}, .velocity = {0,0,-150}, .remaining = 1};
+    advance_dogfight(&pass,0.03f,0);
+    if (pass.enemies[0].break_time > 0) return false;
+    pass.enemies[0].pos.z = 225;
+    pass.enemies[0].velocity = (Vec){0,0,-200};
+    pass.hostile_shots[0].remaining = 0;
+    advance_dogfight(&pass,0.03f,0.03f);
+    if (pass.enemies[0].break_time <= 0 || fabsf(pass.enemies[0].velocity.x) < 1 ||
+        pass.hostile_shots[0].remaining > 0) return false;
+    for (int i = 0; i < 20; i++) advance_dogfight(&pass,0.03f,0.06f+i*0.03f);
+    if (pass.dead || pass.enemies[0].remaining <= 0) return false;
+
+    Ship duel = {.dogfight = true, .pos = {0,0,180}, .encounter_timer = 10};
+    duel.enemies[0] = (Enemy){.pos = {0,0,400}, .velocity = {0,0,-140}, .remaining = 1};
+    advance_dogfight(&duel,0.02f,0);
+    if (duel.enemies[0].pos.z >= 400 || duel.hostile_shots[0].remaining <= 0 ||
+        duel.hostile_shots[0].velocity.z >= 0) return false;
+    bool clipped = false;
+    for (int i = 0; i < 16; i++) clipped |= advance_dogfight(&duel,0.02f,i*0.02f);
+    if (!clipped || duel.dead || duel.hit_flash <= 0 || duel.hostile_shots[0].remaining > 0)
+        return false;
+    Ship crossing = {.dogfight = true, .pos = {12,0,0}, .frame_motion = {24,0,0},
+                     .encounter_timer = 10};
+    crossing.hostile_shots[0] = (HostileShot){{0,0,16},{0,0,-800},1};
+    crossing.hostile_shots[1] = (HostileShot){{0,8,16},{0,0,-800},1};
+    if (!advance_dogfight(&crossing,0.04f,0) || crossing.hostile_shots[0].remaining > 0 ||
+        crossing.hostile_shots[1].remaining <= 0) return false;
+    duel.enemies[0] = (Enemy){.pos = {0,0,22}, .velocity = {0,0,-140}, .remaining = 1};
+    duel.missiles[0] = (Missile){{0,0,10},{0,0,800},0,MISSILE_FLYING};
+    if (!advance_missiles(&duel,0.02f,0,(Vec){0,0,220}) ||
+        duel.enemies[0].remaining > 0 || duel.shutdowns != 1) return false;
 
     const Vec forward_aim = {0,0,3000};
     Ship loadout = {0};
@@ -3489,7 +3824,7 @@ static bool smoke_test(const Audio *audio)
         encounter.encounter_timer > 3.10f) return false;
     encounter = (Ship){0};
     if (!fire_missile(&encounter,forward_aim)) return false;
-    encounter.enemies[0] = (Enemy){{-2.85f,-0.52f,30},{0,0,-12},10,0};
+    encounter.enemies[0] = (Enemy){.pos = {-2.85f,-0.52f,30}, .velocity = {0,0,-12}, .remaining = 10};
     encounter.missiles[1] = encounter.missiles[0];
     if (!advance_missiles(&encounter,0.032f,0,forward_aim) || encounter.shutdowns != 1 ||
         encounter.enemies[0].remaining > 0) return false;
@@ -3597,6 +3932,11 @@ static bool smoke_test(const Audio *audio)
 
     Vec target = bodies[meteorite].planet.center;
     float radius = bodies[meteorite].planet.radius*1.10f+0.58f;
+    Ship obstacle = {.dead = true};
+    obstacle.enemies[0] = (Enemy){.pos = add(target,(Vec){0,0,-radius-24}),
+                                .velocity = {0,0,100}, .remaining = 1};
+    if (move_enemy(&obstacle,&obstacle.enemies[0],(Vec){0,0,radius+24},2) ||
+        obstacle.enemies[0].remaining > 0 || !obstacle.enemy_blasts[0].active) return false;
     loadout = (Ship){0};
     loadout.missiles[0] = (Missile){add(target,(Vec){0,0,-radius-9}),
                                    {0,0,790},0,MISSILE_FLYING};
@@ -3637,7 +3977,7 @@ static bool smoke_test(const Audio *audio)
     draw_red_sky(flight_camera(&ship,6,0,0));
     if (((pixels[0]>>16)&255) <= ((pixels[0]>>8)&255)+12) return false;
     Ship saucer_view = {0};
-    saucer_view.enemies[0] = (Enemy){{0,0,115},{0,0,40},3,0.2f};
+    saucer_view.enemies[0] = (Enemy){.pos = {0,0,115}, .velocity = {0,0,40}, .remaining = 3, .phase = 0.2f};
     Camera sight = {{0,16,0},{1,0,0},{0,1,0},{0,0,1}};
     memset(depth,0,(size_t)WIDTH*HEIGHT*sizeof *depth);
     draw_enemies(sight,&saucer_view,6);
@@ -3659,7 +3999,7 @@ typedef struct { const char *name; int width, height; } Quality;
 static const Quality qualities[] = {
     {"POTATO",480,270}, {"LOW",640,360}, {"HIGH",960,540}, {"ULTRA",1280,720}
 };
-enum { QUALITY_COUNT = sizeof qualities/sizeof qualities[0], DEFAULT_QUALITY = 1 };
+enum { QUALITY_COUNT = sizeof qualities/sizeof qualities[0], DEFAULT_QUALITY = 2 };
 
 static void set_quality(int quality)
 {
@@ -3682,6 +4022,11 @@ static SDL_Rect quality_button(int index)
 
 static const SDL_Rect play_button = {250*MENU_SCALE,241*MENU_SCALE,140*MENU_SCALE,34*MENU_SCALE};
 static const SDL_Rect quit_button = {250*MENU_SCALE,285*MENU_SCALE,140*MENU_SCALE,34*MENU_SCALE};
+
+static const SDL_Rect mode_buttons[] = {
+    {120*MENU_SCALE,197*MENU_SCALE,192*MENU_SCALE,40*MENU_SCALE},
+    {328*MENU_SCALE,197*MENU_SCALE,192*MENU_SCALE,40*MENU_SCALE}
+};
 
 static void menu_label(SDL_Rect box, int y, int size, const char *text, uint32_t color)
 {
@@ -3759,7 +4104,7 @@ static void draw_menu_title(float time)
     }
 }
 
-static void draw_launch_menu(int selected, SDL_Point mouse, float time)
+static void draw_launch_menu(int selected, SDL_Point mouse, float time, int mode_choice)
 {
     Camera sky = {{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
     for (int i = 0; i < WIDTH*HEIGHT; i++) pixels[i] = 0xff000000;
@@ -3782,6 +4127,17 @@ static void draw_launch_menu(int selected, SDL_Point mouse, float time)
 
     draw_menu_chase(sky,time);
     draw_menu_title(time);
+    if (mode_choice >= 0) {
+        const char *names[] = {"EXPLORE","DOGFIGHT (BETA)"};
+        for (int i = 0; i < 2; i++) {
+            SDL_Rect box = mode_buttons[i];
+            menu_button(box,i == mode_choice,SDL_PointInRect(&mouse,&box));
+            menu_label(box,box.y+13*MENU_SCALE,2,names[i],0xff9affb1);
+        }
+        menu_button(quit_button,false,SDL_PointInRect(&mouse,&quit_button));
+        menu_label(quit_button,quit_button.y+10*MENU_SCALE,2,"BACK",0xff80ff9e);
+        return;
+    }
     for (int i = 0; i < QUALITY_COUNT; i++) {
         SDL_Rect box = quality_button(i);
         bool active = i == selected;
@@ -3810,9 +4166,10 @@ static bool present_frame(SDL_Renderer *renderer, SDL_Texture *texture)
     return true;
 }
 
-static int launch_menu(SDL_Renderer *renderer, SDL_Texture *texture, int selected)
+static int launch_menu(SDL_Renderer *renderer, SDL_Texture *texture, int selected, bool *dogfight)
 {
     SDL_Point mouse = {-1,-1};
+    int mode_choice = -1;
     Uint64 start = SDL_GetPerformanceCounter();
     for (;;) {
         SDL_Event event;
@@ -3822,21 +4179,42 @@ static int launch_menu(SDL_Renderer *renderer, SDL_Texture *texture, int selecte
                 mouse = (SDL_Point){event.motion.x,event.motion.y};
             if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
                 mouse = (SDL_Point){event.button.x,event.button.y};
-                for (int i = 0; i < QUALITY_COUNT; i++) {
-                    SDL_Rect box = quality_button(i);
-                    if (SDL_PointInRect(&mouse,&box)) selected = i;
+                if (mode_choice >= 0) {
+                    for (int i = 0; i < 2; i++) {
+                        if (!SDL_PointInRect(&mouse,&mode_buttons[i])) continue;
+                        *dogfight = i == 1;
+                        return selected;
+                    }
+                    if (SDL_PointInRect(&mouse,&quit_button)) mode_choice = -1;
+                } else {
+                    for (int i = 0; i < QUALITY_COUNT; i++) {
+                        SDL_Rect box = quality_button(i);
+                        if (SDL_PointInRect(&mouse,&box)) selected = i;
+                    }
+                    if (SDL_PointInRect(&mouse,&play_button)) mode_choice = 0;
+                    if (SDL_PointInRect(&mouse,&quit_button)) return -1;
                 }
-                if (SDL_PointInRect(&mouse,&play_button)) return selected;
-                if (SDL_PointInRect(&mouse,&quit_button)) return -1;
             }
             if (event.type != SDL_KEYDOWN) continue;
             SDL_Keycode key = event.key.keysym.sym;
-            if (key == SDLK_RETURN || key == SDLK_KP_ENTER) return selected;
-            if (key == SDLK_LEFT) selected = (selected+QUALITY_COUNT-1)%QUALITY_COUNT;
-            if (key == SDLK_RIGHT) selected = (selected+1)%QUALITY_COUNT;
+            if (event.key.repeat) continue;
+            if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                if (mode_choice >= 0) {
+                    *dogfight = mode_choice == 1;
+                    return selected;
+                }
+                mode_choice = 0;
+            } else if (mode_choice >= 0) {
+                if (key == SDLK_ESCAPE) mode_choice = -1;
+                if (key == SDLK_LEFT) mode_choice = 0;
+                if (key == SDLK_RIGHT) mode_choice = 1;
+            } else {
+                if (key == SDLK_LEFT) selected = (selected+QUALITY_COUNT-1)%QUALITY_COUNT;
+                if (key == SDLK_RIGHT) selected = (selected+1)%QUALITY_COUNT;
+            }
         }
         float time = (float)((double)(SDL_GetPerformanceCounter()-start)/SDL_GetPerformanceFrequency());
-        draw_launch_menu(selected,mouse,time);
+        draw_launch_menu(selected,mouse,time,mode_choice);
         if (!present_frame(renderer,texture)) return -2;
         SDL_Delay(8);
     }
@@ -3846,11 +4224,29 @@ static bool quality_smoke_test(void)
 {
     set_menu_resolution();
     SDL_Point mouse = {-1,-1};
-    draw_launch_menu(DEFAULT_QUALITY,mouse,0);
-    SDL_Rect low = quality_button(DEFAULT_QUALITY);
-    if (pixels[low.y*WIDTH+low.x] != 0xff66e888) return false;
+    draw_launch_menu(DEFAULT_QUALITY,mouse,0,-1);
+    SDL_Rect default_button = quality_button(DEFAULT_QUALITY);
+    if (pixels[default_button.y*WIDTH+default_button.x] != 0xff66e888) return false;
+    draw_launch_menu(DEFAULT_QUALITY,mouse,0,1);
+    SDL_Rect dogfight_button = mode_buttons[1];
+    if (pixels[dogfight_button.y*WIDTH+dogfight_button.x] != 0xff66e888) return false;
+    int back_k_x = quit_button.x+(quit_button.w-23*2*MENU_SCALE)/2+18*2*MENU_SCALE;
+    int back_y = quit_button.y+10*MENU_SCALE;
+    if (pixels[back_y*WIDTH+back_k_x] != 0xff80ff9e) return false;
+    for (int mode = 0; mode < 2; mode++) {
+        SDL_Event pending;
+        while (SDL_PollEvent(&pending)) {}
+        const SDL_Keycode choices[] = {SDLK_RETURN,mode ? SDLK_RIGHT : SDLK_LEFT,SDLK_RETURN};
+        for (size_t i = 0; i < sizeof choices/sizeof choices[0]; i++) {
+            SDL_Event event = {.key = {.type = SDL_KEYDOWN, .keysym.sym = choices[i]}};
+            if (SDL_PushEvent(&event) != 1) return false;
+        }
+        bool dogfight = mode == 0;
+        if (launch_menu(NULL,NULL,DEFAULT_QUALITY,&dogfight) != DEFAULT_QUALITY ||
+            dogfight != (mode == 1)) return false;
+    }
     for (int pass = 0; pass < 2; pass++) {
-        draw_launch_menu(DEFAULT_QUALITY,mouse,pass*3+0.95f);
+        draw_launch_menu(DEFAULT_QUALITY,mouse,pass*3+0.95f,-1);
         int flyby_pixels = 0;
         for (int i = 0; i < WIDTH*HEIGHT; i++) flyby_pixels += depth[i] > 0.008f;
         if (flyby_pixels < 25) return false;
@@ -3903,6 +4299,7 @@ int main(int argc, char **argv)
     if (!renderer) fprintf(stderr,"Display setup failed: %s\n",SDL_GetError());
     int chosen = DEFAULT_QUALITY;
     while (renderer) {
+        bool dogfight = false;
         if (test) set_quality(DEFAULT_QUALITY);
         else set_menu_resolution();
         texture = create_frame_texture(renderer);
@@ -3914,7 +4311,7 @@ int main(int argc, char **argv)
         if (!test) {
             SDL_SetRelativeMouseMode(SDL_FALSE);
             SDL_SetWindowTitle(window,"Star Fracture");
-            chosen = launch_menu(renderer,texture,chosen);
+            chosen = launch_menu(renderer,texture,chosen,&dogfight);
             if (chosen < 0) {
                 if (chosen == -2) {
                     fprintf(stderr,"Menu rendering failed: %s\n",SDL_GetError());
@@ -3938,7 +4335,7 @@ int main(int argc, char **argv)
         stream_chunks();
         update_bodies(0);
         bool return_to_menu = false;
-        Ship ship = {.encounter_seed = (uint32_t)SDL_GetPerformanceCounter()};
+        Ship ship = new_flight(dogfight,(uint32_t)SDL_GetPerformanceCounter());
         ChaseMotion chase = {0};
         bool running = true;
         Uint64 previous = SDL_GetPerformanceCounter();
@@ -3979,14 +4376,14 @@ int main(int argc, char **argv)
                         update_title(window,&ship,&audio,time);
                     }
                     if (event.key.keysym.sym == SDLK_r) {
-                        ship = (Ship){.encounter_seed = (uint32_t)SDL_GetPerformanceCounter()};
+                        ship = new_flight(dogfight,(uint32_t)SDL_GetPerformanceCounter());
                         set_dimension(false);
                         origin = (ChunkCoord){0};
                         stream_chunks();
                         mouse_orbit = elevation = 0;
                         chase = (ChaseMotion){0};
                         audio.restart = AUDIO_RATE/5;
-                        audio.impact = 0;
+                        audio.impact = audio.turbulence = 0;
                         audio.missile_launch = audio.missile_hit = 0;
                         audio.rescue = 0;
                     }
@@ -4009,9 +4406,13 @@ int main(int argc, char **argv)
             bool was_in_transit = ship.transit > 0;
             float previous_speed = ship.speed;
             fly(&ship,steer,climb,roll,throttle,boost,brake,dt,time);
+            if (ship.transit <= 0) {
+                if (ship.dogfight) {
+                    if (advance_dogfight(&ship,dt,time)) audio.turbulence = AUDIO_RATE/2;
+                } else advance_enemies(&ship,dt,time);
+            }
             if (ship.dead && !was_dead) audio.impact = AUDIO_RATE/2;
-            if (ship.transit <= 0) advance_enemies(&ship,dt,time);
-            if (advance_astronauts(&ship,dt,time)) audio.rescue = AUDIO_RATE/4;
+            if (!ship.dogfight && advance_astronauts(&ship,dt,time)) audio.rescue = AUDIO_RATE/4;
             if (was_in_transit || ship.transit > 0) chase = (ChaseMotion){0};
             else if (!ship.dead && dt > 0) {
                 float acceleration = (ship.speed-previous_speed)/dt;
@@ -4065,7 +4466,7 @@ int main(int argc, char **argv)
         if (audio.device) SDL_ClearQueuedAudio(audio.device);
         audio.radio.enabled = false;
         audio.engine_level = 0;
-        audio.impact = audio.restart = audio.missile_launch = audio.missile_hit = audio.rescue = 0;
+        audio.impact = audio.restart = audio.missile_launch = audio.missile_hit = audio.rescue = audio.turbulence = 0;
         SDL_DestroyTexture(texture);
         texture = NULL;
     }

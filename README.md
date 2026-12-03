@@ -24,6 +24,12 @@ To play the original, run `make star-fracture` and then `./build/star-fracture`.
 
 Game sources are in `src/`, and shared assets are in `assets/`.
 
+## Stellar modes
+
+Choose **Play** to open the mode menu. **Explore** is the original Stellar experience.
+In **Dogfight (Beta)**, black-and-orange jets pursue you. Their shots cause a brief red flash and cockpit rattle on impact.
+One missile hit takes down an enemy and adds to your kill count. See the [Dogfight pilot guide](docs/dogfight-pilots.md) for pursuit tactics and collision rules.
+
 ## Controls
 
 | Input | Action |
