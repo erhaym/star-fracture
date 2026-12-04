@@ -197,7 +197,9 @@ static void draw_transit(const Ship *ship, float blend)
     Camera jet = {{1.55f*sinf(progress*3.6f),-1.6f,19+17*progress},
                   mul(right,pinch),mul(cross(forward,right),pinch),
                   mul(forward,1+1.70f*rush*rush)};
-    draw_spacefighter(camera,jet,-0.26f*rush,0.42f+0.25f*rush,ship->transit);
+    rotate_axes(&jet.right,&jet.up,-0.26f*rush);
+    Ship preview = {.jet_preset = ship->jet_preset};
+    draw_player_jet(camera,jet,0.42f+0.25f*rush,ship->transit,&preview);
 
     if (blend < 1)
         for (int i = 0; i < WIDTH*HEIGHT; i++)
@@ -307,7 +309,7 @@ void draw_frame(const Ship *ship, float flame, float time, Camera cam)
     draw_flight_scene(ship,cam,time);
     draw_enemy_blasts(cam,ship,time);
     Camera pose = orientation(ship);
-    draw_fighter(cam,pose,ship->aileron,flame,time,ship->transit > 0 ? NULL : ship);
+    draw_player_jet(cam,pose,flame,time,ship);
     if (ship->transit > 0) {
         draw_transit(ship,transit_blend);
         return;

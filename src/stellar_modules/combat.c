@@ -211,7 +211,7 @@ Vec hostile_fire_solution(Vec offset, Vec target_velocity)
     return unit(add(offset,mul(target_velocity,intercept)));
 }
 
-bool enemy_route_clear(Vec position, Vec direction, float lookahead, float time)
+static bool enemy_route_clear(Vec position, Vec direction, float lookahead, float time)
 {
     for (int step = 1; step <= 2; step++) {
         Vec point = add(position,mul(direction,lookahead*step*0.5f));
@@ -221,7 +221,7 @@ bool enemy_route_clear(Vec position, Vec direction, float lookahead, float time)
     return true;
 }
 
-Vec avoidance_course(Vec position, float lookahead, Vec heading, Vec goal, float time)
+static Vec avoidance_course(Vec position, float lookahead, Vec heading, Vec goal, float time)
 {
     if (enemy_route_clear(position,heading,lookahead,time) &&
         enemy_route_clear(position,goal,lookahead,time)) return goal;
@@ -239,37 +239,6 @@ Vec avoidance_course(Vec position, float lookahead, Vec heading, Vec goal, float
         best = course;
     }
     return best;
-}
-
-Enemy *autopilot_enemy(Ship *ship)
-{
-    Enemy *target = NULL;
-    float nearest = INFINITY;
-    for (int i = 0; i < DOGFIGHT_ENEMY_LIMIT; i++) {
-        Enemy *enemy = &ship->enemies[i];
-        if (enemy->remaining <= 0) continue;
-        Vec offset = sub(enemy->pos,ship->pos);
-        float distance = dot(offset,offset);
-        if (distance >= nearest) continue;
-        target = enemy;
-        nearest = distance;
-    }
-    return target;
-}
-
-bool autopilot_shot(const Ship *ship, const Enemy *target, float time, Vec *aim)
-{
-    Vec launch = missile_launcher(ship);
-    Vec offset = sub(target->pos,launch);
-    float distance = length(offset);
-    if (target->pursuit_time < 0.72f || ship->speed < 75 || distance > 185 || distance < 35 ||
-        dot(orientation(ship).forward,unit(offset)) < 0.94f) return false;
-    Vec obstruction;
-    if (missile_contact(launch,unit(offset),distance,time,&obstruction)) return false;
-    Vec intercept = add(offset,mul(target->velocity,distance/(790+ship->speed)));
-    if (missile_contact(launch,unit(intercept),length(intercept),time,&obstruction)) return false;
-    *aim = add(launch,intercept);
-    return true;
 }
 
 bool advance_dogfight(Ship *ship, float dt, float time)

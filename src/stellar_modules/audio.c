@@ -83,8 +83,14 @@ static void synthesize(Audio *audio, float out[AUDIO_BLOCK], float thrust,
             float left = (float)audio->missile_hit--/(AUDIO_RATE/4);
             effects += 0.18f*left*left*(noise*0.75f+sinf(2*pi*22*left)*0.25f);
         }
-        out[i] = clamp(master_gain*(ambient+effects_gain*effects),-1,1);
+        out[i] = audio->muted ? 0 : clamp(master_gain*(ambient+effects_gain*effects),-1,1);
     }
+}
+
+void toggle_audio_mute(Audio *audio)
+{
+    audio->muted = !audio->muted;
+    if (audio->device) SDL_ClearQueuedAudio(audio->device);
 }
 
 void queue_audio(Audio *audio, float thrust, const Ship *ship, float dt)
@@ -115,6 +121,15 @@ bool engine_audio_smoke_test(void)
     EngineTarget distant = enemy_engine_target(&jet,listener,listener);
     jet.pos.z = 650;
     EngineTarget out_of_range = enemy_engine_target(&jet,listener,listener);
-    return approaching.frequency > receding.frequency && distant.gain > 0 &&
+    Audio audio = {0};
+    float out[AUDIO_BLOCK];
+    EngineTarget targets[ENEMY_SLOTS] = {approaching};
+    toggle_audio_mute(&audio);
+    synthesize(&audio,out,1,targets);
+    for (int i = 0; i < AUDIO_BLOCK; i++)
+        if (out[i] != 0) return false;
+    toggle_audio_mute(&audio);
+    synthesize(&audio,out,1,targets);
+    return out[0] != 0 && approaching.frequency > receding.frequency && distant.gain > 0 &&
            approaching.gain > distant.gain && out_of_range.gain == 0;
 }

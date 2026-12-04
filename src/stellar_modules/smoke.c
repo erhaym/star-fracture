@@ -195,19 +195,6 @@ bool smoke_test(void)
     if (!advance_missiles(&duel,0.02f,0,(Vec){0,0,220}) ||
         duel.enemies[0].remaining > 0 || duel.shutdowns != 1) return false;
 
-    Ship attack = {.pos = {0,0,200}, .speed = 100};
-    Enemy target_jet = {.pos = {0,0,345}, .remaining = 1};
-    Vec attack_aim;
-    if (autopilot_shot(&attack,&target_jet,0,&attack_aim)) return false;
-    target_jet.pursuit_time = 0.8f;
-    if (!autopilot_shot(&attack,&target_jet,0,&attack_aim)) return false;
-    attack.speed = 0;
-    if (autopilot_shot(&attack,&target_jet,0,&attack_aim)) return false;
-    attack = (Ship){.pos = {-70,0,20}, .speed = 100,
-                    .forward = {1,0,0}, .right = {0,0,-1}};
-    target_jet.pos = (Vec){30,0,20};
-    if (autopilot_shot(&attack,&target_jet,0,&attack_aim)) return false;
-
     const Vec forward_aim = {0,0,3000};
     Ship loadout = {0};
     for (unsigned i = 0; i < MISSILE_CAPACITY; i++) {

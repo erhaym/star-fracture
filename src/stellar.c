@@ -57,6 +57,15 @@ int main(int argc, char **argv)
     SDL_Texture *texture = NULL;
     int result = renderer ? 0 : 1;
     if (!renderer) fprintf(stderr,"Display setup failed: %s\n",SDL_GetError());
+    char *prefs = test ? NULL : SDL_GetPrefPath("Star Fracture","Stellar");
+    char *preset_path = NULL;
+    if (prefs) {
+        size_t length = strlen(prefs)+sizeof "jet-preset";
+        preset_path = SDL_malloc(length);
+        if (preset_path) SDL_snprintf(preset_path,length,"%sjet-preset",prefs);
+        SDL_free(prefs);
+    }
+    JetPreset preset = load_jet_preset(preset_path);
     int chosen = DEFAULT_QUALITY;
     while (renderer) {
         bool dogfight = false;
@@ -71,7 +80,7 @@ int main(int argc, char **argv)
         if (!test) {
             SDL_SetRelativeMouseMode(SDL_FALSE);
             SDL_SetWindowTitle(window,"Star Fracture");
-            chosen = launch_menu(renderer,texture,chosen,&dogfight);
+            chosen = launch_menu(renderer,texture,chosen,&dogfight,&audio,&preset,preset_path);
             if (chosen < 0) {
                 if (chosen == -2) {
                     fprintf(stderr,"Menu rendering failed: %s\n",SDL_GetError());
@@ -94,11 +103,9 @@ int main(int argc, char **argv)
         origin = (ChunkCoord){0};
         stream_chunks();
         update_bodies(0);
-        bool return_to_menu = false, autopilot = false;
-        float armed_until = -1, pass_time = 0, stunt_time = 0;
-        Vec pass_course = {0};
-        Enemy *locked_enemy = NULL;
+        bool return_to_menu = false;
         Ship ship = new_flight(dogfight,(uint32_t)SDL_GetPerformanceCounter());
+        ship.jet_preset = preset;
         ChaseMotion chase = {0};
         bool running = true;
         Uint64 previous = SDL_GetPerformanceCounter();
@@ -134,22 +141,6 @@ int main(int argc, char **argv)
                     if (event.button.button == SDL_BUTTON_RIGHT) reload_missiles(&ship);
                 }
                 if (event.type == SDL_KEYDOWN && !event.key.repeat) {
-                    // when typing 67
-                    if (dogfight) {
-                        SDL_Scancode digit = event.key.keysym.scancode;
-                        if (digit == SDL_SCANCODE_6 || digit == SDL_SCANCODE_KP_6) {
-                            armed_until = time+1.5f;
-                        } else {
-                            if (time <= armed_until &&
-                                (digit == SDL_SCANCODE_7 || digit == SDL_SCANCODE_KP_7))
-                            {
-                                autopilot = !autopilot;
-                                pass_time = stunt_time = 0;
-                                locked_enemy = NULL;
-                            }
-                            armed_until = -1;
-                        }
-                    }
                     if (event.key.keysym.sym == SDLK_ESCAPE) {
                         return_to_menu = true;
                         running = false;
@@ -157,14 +148,14 @@ int main(int argc, char **argv)
                     }
                     if (event.key.keysym.sym == SDLK_TAB)
                         SDL_SetRelativeMouseMode(SDL_GetRelativeMouseMode() ? SDL_FALSE : SDL_TRUE);
+                    if (event.key.keysym.sym == SDLK_m) toggle_audio_mute(&audio);
                     if (event.key.keysym.sym == SDLK_c) {
                         mouse_orbit = elevation = 0;
                         zoom_target = chase_zoom_default;
                     }
                     if (event.key.keysym.sym == SDLK_r) {
-                        autopilot = false;
-                        locked_enemy = NULL;
                         ship = new_flight(dogfight,(uint32_t)SDL_GetPerformanceCounter());
+                        ship.jet_preset = preset;
                         set_dimension(false);
                         origin = (ChunkCoord){0};
                         stream_chunks();
@@ -191,68 +182,6 @@ int main(int argc, char **argv)
             bool boost = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
             int throttle = (keys[SDL_SCANCODE_UP] || boost)-keys[SDL_SCANCODE_DOWN];
             bool brake = keys[SDL_SCANCODE_SPACE];
-            if (autopilot && !ship.dead && ship.transit <= 0) {
-                Camera pose = orientation(&ship);
-                if (!locked_enemy || locked_enemy->remaining <= 0 ||
-                    length(sub(locked_enemy->pos,ship.pos)) > 900)
-                    locked_enemy = autopilot_enemy(&ship);
-                Enemy *target = locked_enemy;
-                Vec goal = pose.forward;
-                float distance = 0;
-                pass_time = fmaxf(0,pass_time-dt);
-                if (target) {
-                    Vec offset = sub(target->pos,ship.pos);
-                    distance = length(offset);
-                    float nose_on = dot(pose.forward,unit(offset));
-                    float lead = nose_on > 0.6f ? fminf(0.26f,distance/950) : 0;
-                    goal = unit(add(offset,mul(target->velocity,lead)));
-                    if (pass_time == 0 && ship.speed >= 75 && nose_on > 0.62f)
-                        target->pursuit_time += dt;
-                    Vec closing = sub(mul(pose.forward,ship.speed),target->velocity);
-                    float approach_speed = dot(unit(offset),closing);
-                    if (pass_time == 0 && distance < 56 && approach_speed > 65) {
-                        float side = dot(offset,pose.right) > 0 ? -1 : 1;
-                        pass_course = unit(add(pose.forward,add(mul(pose.right,side),mul(pose.up,0.42f))));
-                        pass_time = 0.43f;
-                    }
-                }
-                if (pass_time > 0) goal = pass_course;
-                float lookahead = 45+fabsf(ship.speed)*0.55f;
-                goal = avoidance_course(ship.pos,lookahead,pose.forward,goal,time);
-                float forward = dot(goal,pose.forward);
-                float lateral = dot(goal,pose.right);
-                if (forward < -0.65f && fabsf(lateral) < 0.35f && fabsf(ship.yaw_rate) > 0.2f)
-                    lateral = copysignf(fabsf(lateral),ship.yaw_rate);
-                float yaw = atan2f(lateral,forward);
-                float pitch = asinf(clamp(dot(goal,pose.up),-1,1));
-                steer = clamp(yaw*2.7f-ship.yaw_rate*0.25f,-1,1);
-                climb = clamp(pitch*2.7f-ship.pitch_rate*0.25f,-1,1);
-                roll = clamp(-0.65f*steer-2.5f*atan2f(pose.right.y,pose.up.y)-
-                             0.25f*ship.roll_rate,-1,1);
-                bool clear = enemy_route_clear(ship.pos,pose.forward,lookahead,time);
-                brake = !clear && (ship.speed > 45 ||
-                        !enemy_route_clear(ship.pos,pose.forward,24,time));
-                bool reacquiring = target && pass_time == 0 && forward < 0.55f;
-                if (reacquiring && ship.speed > 115) brake = true;
-                throttle = brake ? 0 : 1;
-                boost = !brake && clear &&
-                        (!target || pass_time > 0 || (forward > 0.84f && distance > 150));
-                if (!target && pass_time == 0 && clear && forward > 0.96f && ship.speed > 130) {
-                    stunt_time += dt;
-                    float beat = fmodf(stunt_time,7.2f);
-                    if (beat < 3.2f) {
-                        roll = 1;
-                        climb = 0.44f;
-                        steer = 0.18f;
-                    } else {
-                        climb = 1;
-                        steer = -0.22f;
-                        roll *= 0.45f;
-                    }
-                } else if (pass_time > 0 && clear) {
-                    roll = clamp(roll+0.65f*steer,-1,1);
-                }
-            }
             bool was_dead = ship.dead;
             bool was_in_transit = ship.transit > 0;
             float previous_speed = ship.speed;
@@ -274,15 +203,9 @@ int main(int argc, char **argv)
             zoom = approach(zoom,zoom_target,1-expf(-14*dt));
             Camera camera = chase_camera(&ship,time,mouse_orbit,elevation,zoom,chase.offset);
             if (ship.transit <= 0) {
-                const Enemy *target = autopilot && !ship.dead && locked_enemy &&
-                    locked_enemy->remaining > 0 ? locked_enemy : NULL;
                 Vec aim = crosshair_target(&ship,camera,time);
-                bool auto_fire = target && pass_time == 0 && autopilot_shot(&ship,target,time,&aim);
-                if (autopilot && ship.missiles_used == MISSILE_CAPACITY) reload_missiles(&ship);
                 if (advance_missiles(&ship,dt,time,aim)) audio.missile_hit = AUDIO_RATE/4;
-                bool wants_fire = autopilot ? auto_fire :
-                    fire_pressed || (SDL_GetMouseState(NULL,NULL)&SDL_BUTTON_LMASK);
-                if (wants_fire &&
+                if ((fire_pressed || (SDL_GetMouseState(NULL,NULL)&SDL_BUTTON_LMASK)) &&
                     fire_missile(&ship,aim))
                     audio.missile_launch = AUDIO_RATE/7;
             }
@@ -332,6 +255,7 @@ int main(int argc, char **argv)
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
     if (audio.device) SDL_CloseAudioDevice(audio.device);
+    SDL_free(preset_path);
     SDL_Quit();
     return result;
 }

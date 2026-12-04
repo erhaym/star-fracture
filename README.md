@@ -21,7 +21,7 @@ The entry point is `src/stellar.c`. Game modules are in `src/stellar_modules/`, 
 
 ## Game modes
 
-Choose **Play** to open the mode menu. In **Explore**, you can discover planets and rescue astronauts.
+Use **Spacejet Skin** to preview and save a preset, or **Resolution** to select a render quality. Choose **Play** to open the mode menu. In **Explore**, you can discover planets and rescue astronauts.
 In **Dogfight (Beta)**, white jets with orange accents pursue you. Their shots cause a brief red flash and cockpit rattle on impact.
 One missile hit takes down an enemy and adds to your kill count. See the [Dogfight pilot guide](docs/dogfight-pilots.md) for pursuit tactics and collision rules.
 
@@ -39,6 +39,7 @@ One missile hit takes down an enemy and adds to your kill count. See the [Dogfig
 | Scroll wheel | Move the chase camera closer / farther away |
 | C / Tab | Reset the camera view / toggle cursor capture |
 | Left click / Right click | Fire missiles / reload |
+| M | Toggle game audio |
 | R | Restart |
 | Esc | Return to the welcome screen |
 

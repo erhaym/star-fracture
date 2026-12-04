@@ -9,7 +9,7 @@ make
 ./build/stellar
 ```
 
-Choose a resolution on the launch screen, then select **Play**. **High** (960 × 540) is selected by default. The other presets are Potato (480 × 270), Low (640 × 360), and Ultra (1280 × 720).
+Open **Resolution** on the welcome screen to change render quality, then select **Back** and **Play**. **High** (960 × 540) is selected by default. The other presets are Potato (480 × 270), Low (640 × 360), and Ultra (1280 × 720).
 
 Press **Esc** during flight to return to the welcome screen. Select **Play** to start a new flight or **Quit** to exit.
 

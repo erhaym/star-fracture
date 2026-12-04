@@ -8,7 +8,45 @@ Vec model_point(Camera pose, Vec v)
 
 static bool hostile_livery;
 
-void ship_face(Camera cam, Vec a, Vec b, Vec c, uint32_t color)
+static const uint32_t *fighter_paint_map;
+
+static const uint32_t *camo_paint(JetPreset preset)
+{
+    if (preset != JET_LIGHT_CAMO && preset != JET_DARK_CAMO) return NULL;
+    static uint32_t maps[2][PAINT_MAP_SIZE*PAINT_MAP_SIZE];
+    static bool ready[2];
+    const uint32_t palettes[][4] = {
+        {0xdad7b8,0xb4ac8e,0x89917b,0x646e60},
+        {0x667272,0x4b5553,0x334049,0x242b35}
+    };
+    int variant = preset == JET_DARK_CAMO;
+    if (ready[variant]) return maps[variant];
+    for (int y = 0; y < PAINT_MAP_SIZE; y++) {
+        for (int x = 0; x < PAINT_MAP_SIZE; x++) {
+            Vec p = {(x-PAINT_MAP_SIZE/2)/(float)PAINT_TEXELS_PER_UNIT,
+                     3.75f,(y-PAINT_MAP_SIZE/2)/(float)PAINT_TEXELS_PER_UNIT};
+            Vec warp = {terrain_noise(p,0.82f)-0.5f,0,
+                        terrain_noise(add(p,(Vec){9,0,4}),0.91f)-0.5f};
+            Vec q = add(p,mul(warp,1.08f));
+            float field = 0.75f*terrain_noise(q,1.42f)+0.25f*terrain_noise(q,4.6f);
+            const uint32_t *palette = palettes[variant];
+            uint32_t color = mix_color(palette[0],palette[1],smoothstep((field-0.31f)/0.07f));
+            color = mix_color(color,palette[2],smoothstep((field-0.46f)/0.07f));
+            color = mix_color(color,palette[3],smoothstep((field-0.61f)/0.07f));
+            float grain = 0.97f+0.07f*terrain_noise(p,12);
+            maps[variant][y*PAINT_MAP_SIZE+x] = shade(color,grain);
+        }
+    }
+    ready[variant] = true;
+    return maps[variant];
+}
+
+static bool use_fighter_paint(uint32_t color)
+{
+    return fighter_paint_map && ((color >> 16)&255) >= 116;
+}
+
+static void mesh_face(Camera cam, Vec a, Vec b, Vec c, uint32_t color, const Vec *local)
 {
     Vec normal = unit(cross(sub(b,a),sub(c,a)));
     Vec center = mul(add(a,add(b,c)),1.0f/3);
@@ -22,7 +60,18 @@ void ship_face(Camera cam, Vec a, Vec b, Vec c, uint32_t color)
     float light = 0.24f + 0.70f*diffuse + 0.12f*fabsf(dot(normal,cam.up))
                   + 0.22f*highlight*highlight*diffuse;
     if (hostile_livery) light = fmaxf(light,0.72f);
-    triangle(cam,a,b,c,shade(color,light));
+    if (local) {
+        float lighting = light*(0.72f+0.30f*((color >> 16)&255)/255.0f);
+        const float levels[] = {lighting,lighting,lighting};
+        triangle_painted(cam,a,b,c,color,levels,local,fighter_paint_map);
+    } else {
+        triangle(cam,a,b,c,shade(color,light));
+    }
+}
+
+void ship_face(Camera cam, Vec a, Vec b, Vec c, uint32_t color)
+{
+    mesh_face(cam,a,b,c,color,NULL);
 }
 
 static uint32_t fighter_finish(uint32_t paint)
@@ -35,13 +84,15 @@ static uint32_t fighter_finish(uint32_t paint)
 
 void aircraft_quad(Camera cam, Camera pose, Vec a, Vec b, Vec c, Vec d, uint32_t color)
 {
+    color = fighter_finish(color);
+    bool painted = use_fighter_paint(color);
+    Vec first[] = {a,b,c}, second[] = {a,c,d};
     a = model_point(pose,a);
     b = model_point(pose,b);
     c = model_point(pose,c);
     d = model_point(pose,d);
-    color = fighter_finish(color);
-    ship_face(cam,a,b,c,color);
-    ship_face(cam,a,c,d,color);
+    mesh_face(cam,a,b,c,color,painted ? first : NULL);
+    mesh_face(cam,a,c,d,color,painted ? second : NULL);
 }
 
 void aircraft_panel(Camera cam, Camera pose, const Vec corners[4],
@@ -66,7 +117,7 @@ Vec aircraft_ring(Vec center, float rx, float ry, float angle)
 }
 
 typedef struct { float z, y, width, height; } FighterSection;
-typedef struct { Vec point; float light; } FighterVertex;
+typedef struct { Vec point, local; float light; } FighterVertex;
 
 static FighterVertex fighter_vertex(Camera cam, Camera pose, const FighterSection *sections,
                             size_t index, size_t count, float angle, bool glass)
@@ -80,7 +131,8 @@ static FighterVertex fighter_vertex(Camera cam, Camera pose, const FighterSectio
     Vec axial = {(ahead.width-behind.width)*cs,
                  ahead.y-behind.y+(ahead.height-behind.height)*sn,span};
     Vec normal = section.width > 0 ? unit(cross(tangent,axial)) : (Vec){0,0,1};
-    Vec point = model_point(pose,(Vec){section.width*cs,section.y+section.height*sn,section.z});
+    Vec local = {section.width*cs,section.y+section.height*sn,section.z};
+    Vec point = model_point(pose,local);
     Vec world_normal = unit(sub(model_point(pose,normal),pose.eye));
     Vec eye = unit(sub(cam.eye,point));
     float diffuse = fmaxf(0,dot(world_normal,sun_direction));
@@ -92,7 +144,7 @@ static FighterVertex fighter_vertex(Camera cam, Camera pose, const FighterSectio
     float light = glass ? 0.30f+0.38f*diffuse+0.45f*rim*rim+0.75f*specular*specular :
                     0.35f+0.69f*diffuse+0.12f*rim+0.25f*specular;
     if (hostile_livery && !glass) light = fmaxf(light,0.72f);
-    return (FighterVertex){point,light};
+    return (FighterVertex){point,local,light};
 }
 
 static void draw_fighter_curve(Camera cam, Camera pose, const FighterSection *sections,
@@ -122,8 +174,17 @@ static void draw_fighter_curve(Camera cam, Camera pose, const FighterSection *se
             if (!glass) color = fighter_finish(color);
             float a[] = {rear[i].light,rear[i+1].light,front[i+1].light};
             float b[] = {rear[i].light,front[i+1].light,front[i].light};
-            triangle_shaded(cam,rear[i].point,rear[i+1].point,front[i+1].point,color,a);
-            triangle_shaded(cam,rear[i].point,front[i+1].point,front[i].point,color,b);
+            if (!glass && use_fighter_paint(color)) {
+                Vec first[] = {rear[i].local,rear[i+1].local,front[i+1].local};
+                Vec second[] = {rear[i].local,front[i+1].local,front[i].local};
+                triangle_painted(cam,rear[i].point,rear[i+1].point,front[i+1].point,color,
+                                 a,first,fighter_paint_map);
+                triangle_painted(cam,rear[i].point,front[i+1].point,front[i].point,color,
+                                 b,second,fighter_paint_map);
+            } else {
+                triangle_shaded(cam,rear[i].point,rear[i+1].point,front[i+1].point,color,a);
+                triangle_shaded(cam,rear[i].point,front[i+1].point,front[i].point,color,b);
+            }
         }
         memcpy(rear,front,(sides+1)*sizeof *rear);
     }
@@ -396,7 +457,7 @@ static void draw_rcs(Camera cam, Camera pose, const Ship *ship, float time)
     }
 }
 
-void draw_fighter(Camera cam, Camera pose, float bank, float flame, float time,
+static void draw_fighter(Camera cam, Camera pose, float bank, float flame, float time,
                          const Ship *ship)
 {
     float elevator = ship ? ship->elevator : 0;
@@ -415,6 +476,13 @@ void draw_spacefighter(Camera cam, Camera pose, float bank, float flame, float t
 {
     rotate_axes(&pose.right,&pose.up,bank);
     draw_fighter(cam,pose,bank,flame,time,NULL);
+}
+
+void draw_player_jet(Camera cam, Camera pose, float flame, float time, const Ship *ship)
+{
+    fighter_paint_map = camo_paint(ship->jet_preset);
+    draw_fighter(cam,pose,ship->aileron,flame,time,ship);
+    fighter_paint_map = NULL;
 }
 
 static void draw_box(Camera cam, Vec center, Vec x, Vec y, Vec z, uint32_t color)

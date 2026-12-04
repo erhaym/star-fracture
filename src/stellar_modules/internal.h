@@ -19,6 +19,10 @@ typedef struct { Vec eye, right, up, forward; } Camera;
 typedef struct { Vec offset, velocity; } ChaseMotion;
 typedef struct { float x, y, inv_z; } Screen;
 typedef struct { Vec center; float radius; const char *name; uint32_t colors[4]; } Planet;
+typedef enum {
+    JET_MARBLE, JET_LIGHT_CAMO, JET_DARK_CAMO, JET_PRESET_COUNT
+} JetPreset;
+
 enum { SPEED_SAMPLES = 32 };
 enum { MISSILE_CAPACITY = 12, MISSILE_SLOTS = 24 };
 enum { MISSILE_FREE, MISSILE_FLYING, MISSILE_IMPACT };
@@ -28,7 +32,7 @@ typedef struct {
     Vec pos, velocity;
     float remaining, phase, cooldown;
     Vec break_direction, heading;
-    float break_time, bank, pursuit_time;
+    float break_time, bank;
 } Enemy;
 typedef struct { Vec pos, velocity; float remaining; } HostileShot;
 typedef struct { Vec pos; float started; bool active; } EnemyBlast;
@@ -42,6 +46,7 @@ typedef struct {
     bool yaw_commanded, pitch_commanded;
     float speed, aileron;
     bool dead, dogfight;
+    JetPreset jet_preset;
     float crash_time;
     Vec crash_normal, crash_velocity;
     float speed_history[SPEED_SAMPLES], sample_clock;
@@ -97,6 +102,7 @@ typedef struct {
 } EnemyEngineVoice;
 typedef struct {
     SDL_AudioDeviceID device;
+    bool muted;
     uint64_t samples;
     float engine_phase, engine_level;
     int impact, restart, missile_launch, missile_hit, rescue, turbulence;
@@ -118,6 +124,10 @@ Vec camera_point(Camera c, Vec p);
 Screen project(Vec p);
 float edge(Screen a, Screen b, float x, float y);
 void triangle_shaded(Camera cam, Vec a, Vec b, Vec c, uint32_t color, const float *light);
+enum { PAINT_MAP_SIZE = 256, PAINT_TEXELS_PER_UNIT = 20 };
+void triangle_painted(Camera cam, Vec a, Vec b, Vec c, uint32_t color, const float light[3],
+                      const Vec local[3], const uint32_t *paint_map);
+float terrain_noise(Vec p, float frequency);
 void triangle(Camera cam, Vec a, Vec b, Vec c, uint32_t color);
 void draw_deep_sky(Camera cam, float time);
 void draw_stars(Camera cam, float time);
@@ -180,15 +190,17 @@ extern size_t body_count;
 extern const HangarPanel hangar_shell[5];
 
 /* Audio */
+void toggle_audio_mute(Audio *audio);
 void queue_audio(Audio *audio, float thrust, const Ship *ship, float dt);
 bool engine_audio_smoke_test(void);
 
 /* Models */
 Vec model_point(Camera pose, Vec v);
 void aircraft_emissive(Camera cam, Camera pose, Vec a, Vec b, Vec c, Vec d, uint32_t color);
-void draw_fighter(Camera cam, Camera pose, float bank, float flame, float time,
-                         const Ship *ship);
 void draw_spacefighter(Camera cam, Camera pose, float bank, float flame, float time);
+void draw_player_jet(Camera cam, Camera pose, float flame, float time, const Ship *ship);
+JetPreset load_jet_preset(const char *path);
+bool save_jet_preset(const char *path, JetPreset preset);
 Camera wreck_pose(const Body *body, bool stern, float time);
 void wreck_box(Camera cam, Camera pose, Vec pos, Vec size, uint32_t color);
 void draw_derelict(Camera cam, const Body *body, float time, bool detail);
@@ -210,10 +222,6 @@ int enemy_contact(const Ship *ship, Vec start, Vec direction, float maximum, Vec
 bool move_enemy(Ship *ship, Enemy *enemy, Vec motion, float time);
 void advance_enemies(Ship *ship, float dt, float time);
 Vec hostile_fire_solution(Vec offset, Vec target_velocity);
-bool enemy_route_clear(Vec position, Vec direction, float lookahead, float time);
-Vec avoidance_course(Vec position, float lookahead, Vec heading, Vec goal, float time);
-Enemy *autopilot_enemy(Ship *ship);
-bool autopilot_shot(const Ship *ship, const Enemy *target, float time, Vec *aim);
 bool advance_dogfight(Ship *ship, float dt, float time);
 bool advance_astronauts(Ship *ship, float dt, float time);
 bool advance_missiles(Ship *ship, float dt, float time, Vec aim);
@@ -242,7 +250,7 @@ bool smoke_test(void);
 void set_quality(int quality);
 void set_menu_resolution(void);
 bool present_frame(SDL_Renderer *renderer, SDL_Texture *texture);
-int launch_menu(SDL_Renderer *renderer, SDL_Texture *texture, int selected, bool *dogfight);
+int launch_menu(SDL_Renderer *renderer, SDL_Texture *texture, int selected, bool *dogfight, Audio *audio, JetPreset *preset, const char *path);
 bool quality_smoke_test(void);
 SDL_Texture *create_frame_texture(SDL_Renderer *renderer);
 extern const Quality qualities[];

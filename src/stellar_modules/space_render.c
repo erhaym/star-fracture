@@ -96,7 +96,7 @@ float smoothstep(float x)
     return x*x*(3-2*x);
 }
 
-static float terrain_noise(Vec p, float frequency)
+float terrain_noise(Vec p, float frequency)
 {
     p = mul(p,frequency);
     int x = (int)floorf(p.x), y = (int)floorf(p.y), z = (int)floorf(p.z);
@@ -238,14 +238,39 @@ float edge(Screen a, Screen b, float x, float y)
     return (b.x-a.x)*(y-a.y) - (b.y-a.y)*(x-a.x);
 }
 
-static void raster(Screen a, Screen b, Screen c, uint32_t color, const float *light)
+static uint32_t texture_blend(uint32_t a, uint32_t b, unsigned weight);
+
+static uint32_t sample_paint(const uint32_t *map, Vec local)
+{
+    float u = clamp((local.x+local.y*0.43f)*PAINT_TEXELS_PER_UNIT+
+                    PAINT_MAP_SIZE*0.5f,0,PAINT_MAP_SIZE-1.001f);
+    float v = clamp((local.z-local.y*0.31f)*PAINT_TEXELS_PER_UNIT+
+                    PAINT_MAP_SIZE*0.5f,0,PAINT_MAP_SIZE-1.001f);
+    int x = (int)u, y = (int)v, index = y*PAINT_MAP_SIZE+x;
+    unsigned wx = (unsigned)((u-x)*256), wy = (unsigned)((v-y)*256);
+    uint32_t top = texture_blend(map[index],map[index+1],wx);
+    uint32_t bottom = texture_blend(map[index+PAINT_MAP_SIZE],map[index+PAINT_MAP_SIZE+1],wx);
+    return texture_blend(top,bottom,wy);
+}
+
+static void raster(Screen a, Screen b, Screen c, uint32_t color, const float *light,
+                   const Vec *local, const uint32_t *paint_map)
 {
     float area = edge(a, b, c.x, c.y);
     if (fabsf(area) < 0.001f) return;
     float la = light ? light[0] : 0;
     float lb = light ? light[1] : 0;
     float lc = light ? light[2] : 0;
+    Vec pa = {0}, pb = {0}, pc = {0};
+    if (local) {
+        pa = local[0];
+        pb = local[1];
+        pc = local[2];
+    }
     if (area < 0) {
+        Vec point = pb;
+        pb = pc;
+        pc = point;
         Screen swap = b;
         b = c;
         c = swap;
@@ -258,6 +283,9 @@ static void raster(Screen a, Screen b, Screen c, uint32_t color, const float *li
     la *= a.inv_z;
     lb *= b.inv_z;
     lc *= c.inv_z;
+    pa = mul(pa,a.inv_z);
+    pb = mul(pb,b.inv_z);
+    pc = mul(pc,c.inv_z);
     int left = (int)fmaxf(0, floorf(fminf(a.x, fminf(b.x, c.x))));
     int right = (int)fminf(WIDTH-1, ceilf(fmaxf(a.x, fmaxf(b.x, c.x))));
     int top = (int)fmaxf(0, floorf(fminf(a.y, fminf(b.y, c.y))));
@@ -272,8 +300,13 @@ static void raster(Screen a, Screen b, Screen c, uint32_t color, const float *li
                 int index = y*WIDTH + x;
                 if (z > depth[index]) {
                     depth[index] = z;
+                    uint32_t albedo = color;
+                    if (paint_map) {
+                        Vec p = mul(add(mul(pa,wa),add(mul(pb,wb),mul(pc,wc))),inv_area/z);
+                        albedo = sample_paint(paint_map,p);
+                    }
                     pixels[index] = light ?
-                        shade(color,(wa*la+wb*lb+wc*lc)*inv_area/z) : color;
+                        shade(albedo,(wa*la+wb*lb+wc*lc)*inv_area/z) : albedo;
                 }
             }
             wa -= c.y-b.y;
@@ -283,10 +316,11 @@ static void raster(Screen a, Screen b, Screen c, uint32_t color, const float *li
     }
 }
 
-void triangle_shaded(Camera cam, Vec a, Vec b, Vec c, uint32_t color, const float *light)
+void triangle_painted(Camera cam, Vec a, Vec b, Vec c, uint32_t color, const float light[3],
+                      const Vec local[3], const uint32_t *paint_map)
 {
     Vec in[3] = {camera_point(cam, a), camera_point(cam, b), camera_point(cam, c)};
-    Vec clipped[4];
+    Vec clipped[4], clipped_local[4];
     float clipped_light[4];
     int count = 0;
     for (int i = 0; i < 3; i++) {
@@ -296,12 +330,14 @@ void triangle_shaded(Camera cam, Vec a, Vec b, Vec c, uint32_t color, const floa
         if (p_inside) {
             clipped[count] = p;
             if (light) clipped_light[count] = light[i];
+            if (local) clipped_local[count] = local[i];
             count++;
         }
         if (p_inside != q_inside) {
             float t = (near_plane-p.z)/(q.z-p.z);
             clipped[count] = add(p,mul(sub(q,p),t));
             if (light) clipped_light[count] = approach(light[i],light[next],t);
+            if (local) clipped_local[count] = add(local[i],mul(sub(local[next],local[i]),t));
             count++;
         }
     }
@@ -312,9 +348,20 @@ void triangle_shaded(Camera cam, Vec a, Vec b, Vec c, uint32_t color, const floa
             face_light[1] = clipped_light[i];
             face_light[2] = clipped_light[i+1];
         }
+        Vec face_local[3];
+        if (local) {
+            face_local[0] = clipped_local[0];
+            face_local[1] = clipped_local[i];
+            face_local[2] = clipped_local[i+1];
+        }
         raster(project(clipped[0]),project(clipped[i]),project(clipped[i+1]),
-               color,light ? face_light : NULL);
+               color,light ? face_light : NULL,local ? face_local : NULL,paint_map);
     }
+}
+
+void triangle_shaded(Camera cam, Vec a, Vec b, Vec c, uint32_t color, const float *light)
+{
+    triangle_painted(cam,a,b,c,color,light,NULL,NULL);
 }
 
 void triangle(Camera cam, Vec a, Vec b, Vec c, uint32_t color)
