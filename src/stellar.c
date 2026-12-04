@@ -15,6 +15,7 @@ static int WIDTH = 640, HEIGHT = 360;
 static const float pi = 3.14159265359f;
 static float focal = 269.3333f;
 static const float max_yaw_rate = 1.52f, max_pitch_rate = 1.30f, max_roll_rate = 2.35f;
+static const float boost_acceleration = 245.0f;
 static const float near_plane = 0.35f;
 static const uint32_t void_color = 0xff030408;
 
@@ -34,8 +35,8 @@ enum { ENEMY_SLOTS = 8, DOGFIGHT_ENEMY_LIMIT = 4, HOSTILE_SHOT_SLOTS = 24 };
 typedef struct {
     Vec pos, velocity;
     float remaining, phase, cooldown;
-    Vec break_direction;
-    float break_time, bank;
+    Vec break_direction, heading;
+    float break_time, bank, pursuit_time;
 } Enemy;
 typedef struct { Vec pos, velocity; float remaining; } HostileShot;
 typedef struct { Vec pos; float started; bool active; } EnemyBlast;
@@ -1257,6 +1258,8 @@ static Vec model_point(Camera pose, Vec v)
                add(mul(pose.up,v.y),mul(pose.forward,v.z))));
 }
 
+static bool hostile_livery;
+
 static void ship_face(Camera cam, Vec a, Vec b, Vec c, uint32_t color)
 {
     Vec normal = unit(cross(sub(b,a),sub(c,a)));
@@ -1270,18 +1273,16 @@ static void ship_face(Camera cam, Vec a, Vec b, Vec c, uint32_t color)
     highlight *= highlight;
     float light = 0.24f + 0.70f*diffuse + 0.12f*fabsf(dot(normal,cam.up))
                   + 0.22f*highlight*highlight*diffuse;
+    if (hostile_livery) light = fmaxf(light,0.72f);
     triangle(cam,a,b,c,shade(color,light));
 }
-
-static bool hostile_livery;
 
 static uint32_t fighter_finish(uint32_t paint)
 {
     if (!hostile_livery) return paint;
-    if (paint == 0xd2d7d4) return 0xdc641d;
+    if (paint == 0xd2d7d4) return 0xff8a36;
     float brightness = ((paint >> 16)&255)/255.0f;
-    return brightness > 0.72f ? mix_color(0x12141a,0x353942,brightness)
-                               : mix_color(0x3d1c10,0xdb651e,brightness);
+    return mix_color(0x939fae,0xffffff,smoothstep(brightness));
 }
 
 static void aircraft_quad(Camera cam, Camera pose, Vec a, Vec b, Vec c, Vec d, uint32_t color)
@@ -1342,6 +1343,7 @@ static FighterVertex fighter_vertex(Camera cam, Camera pose, const FighterSectio
     float rim = 1-clamp(dot(world_normal,eye),0,1);
     float light = glass ? 0.30f+0.38f*diffuse+0.45f*rim*rim+0.75f*specular*specular :
                     0.35f+0.69f*diffuse+0.12f*rim+0.25f*specular;
+    if (hostile_livery && !glass) light = fmaxf(light,0.72f);
     return (FighterVertex){point,light};
 }
 
@@ -2010,6 +2012,12 @@ static float body_distance(const Body *body, Vec position, float time)
     return wreck_distance(body,position,time);
 }
 
+static Vec missile_launcher(const Ship *ship)
+{
+    float side = ship->missiles_used%2 ? 2.85f : -2.85f;
+    return model_point(orientation(ship),(Vec){side,-0.52f,1.65f});
+}
+
 static bool fire_missile(Ship *ship, Vec aim)
 {
     if (ship->dead || ship->missiles_used >= MISSILE_CAPACITY ||
@@ -2017,10 +2025,7 @@ static bool fire_missile(Ship *ship, Vec aim)
     for (int i = 0; i < MISSILE_SLOTS; i++) {
         Missile *missile = &ship->missiles[i];
         if (missile->state != MISSILE_FREE) continue;
-        Camera pose = orientation(ship);
-        float side = ship->missiles_used%2 ? 2.85f : -2.85f;
-        Vec origin = add(ship->pos,add(mul(pose.right,side),mul(pose.up,-0.52f)));
-        Vec launch = add(origin,mul(pose.forward,1.65f));
+        Vec launch = missile_launcher(ship);
         Vec direction = unit(sub(aim,launch));
         *missile = (Missile){launch,mul(direction,790+ship->speed),0,MISSILE_FLYING};
         ship->missiles_used++;
@@ -2036,9 +2041,36 @@ static void reload_missiles(Ship *ship)
         ship->reload_time = reload_seconds;
 }
 
+static float missile_hangar_contact(Vec start, Vec direction, float maximum)
+{
+    Vec center;
+    if (!hangar_position(&center)) return INFINITY;
+    float nearest = INFINITY;
+    for (size_t i = 0; i < sizeof hangar_shell/sizeof hangar_shell[0]; i++) {
+        Vec local = sub(start,add(center,hangar_shell[i].center));
+        Vec size = hangar_shell[i].half;
+        float from[] = {local.x,local.y,local.z};
+        float ray[] = {direction.x,direction.y,direction.z};
+        float half[] = {size.x+0.58f,size.y+0.58f,size.z+0.58f};
+        float enter = 0, leave = fminf(maximum,nearest);
+        for (int axis = 0; axis < 3; axis++) {
+            if (fabsf(ray[axis]) < 0.00001f) {
+                if (fabsf(from[axis]) > half[axis]) enter = INFINITY;
+                continue;
+            }
+            float a = (-half[axis]-from[axis])/ray[axis];
+            float b = (half[axis]-from[axis])/ray[axis];
+            enter = fmaxf(enter,fminf(a,b));
+            leave = fminf(leave,fmaxf(a,b));
+        }
+        if (enter <= leave) nearest = enter;
+    }
+    return nearest;
+}
+
 static bool missile_contact(Vec start, Vec direction, float distance, float time, Vec *hit)
 {
-    float nearest = INFINITY;
+    float nearest = missile_hangar_contact(start,direction,distance);
     for (size_t i = 0; i < body_count; i++) {
         const Body *body = &bodies[i];
         Vec center = sub(body->planet.center,start);
@@ -2201,11 +2233,10 @@ static bool enemy_route_clear(Vec position, Vec direction, float lookahead, floa
     return true;
 }
 
-static Vec enemy_course(const Enemy *enemy, Vec heading, Vec goal, float time)
+static Vec avoidance_course(Vec position, float lookahead, Vec heading, Vec goal, float time)
 {
-    float lookahead = 45+length(enemy->velocity)*0.45f;
-    if (enemy_route_clear(enemy->pos,heading,lookahead,time) &&
-        enemy_route_clear(enemy->pos,goal,lookahead,time)) return goal;
+    if (enemy_route_clear(position,heading,lookahead,time) &&
+        enemy_route_clear(position,goal,lookahead,time)) return goal;
     Vec up = fabsf(heading.y) < 0.85f ? (Vec){0,1,0} : (Vec){0,0,1};
     Vec right = unit(cross(up,heading));
     up = cross(heading,right);
@@ -2215,11 +2246,42 @@ static Vec enemy_course(const Enemy *enemy, Vec heading, Vec goal, float time)
     for (size_t i = 0; i < sizeof escape/sizeof escape[0]; i++) {
         Vec course = unit(add(escape[i],mul(heading,0.25f)));
         float alignment = dot(course,goal);
-        if (alignment <= score || !enemy_route_clear(enemy->pos,course,lookahead,time)) continue;
+        if (alignment <= score || !enemy_route_clear(position,course,lookahead,time)) continue;
         score = alignment;
         best = course;
     }
     return best;
+}
+
+static Enemy *autopilot_enemy(Ship *ship)
+{
+    Enemy *target = NULL;
+    float nearest = INFINITY;
+    for (int i = 0; i < DOGFIGHT_ENEMY_LIMIT; i++) {
+        Enemy *enemy = &ship->enemies[i];
+        if (enemy->remaining <= 0) continue;
+        Vec offset = sub(enemy->pos,ship->pos);
+        float distance = dot(offset,offset);
+        if (distance >= nearest) continue;
+        target = enemy;
+        nearest = distance;
+    }
+    return target;
+}
+
+static bool autopilot_shot(const Ship *ship, const Enemy *target, float time, Vec *aim)
+{
+    Vec launch = missile_launcher(ship);
+    Vec offset = sub(target->pos,launch);
+    float distance = length(offset);
+    if (target->pursuit_time < 0.72f || ship->speed < 75 || distance > 185 || distance < 35 ||
+        dot(orientation(ship).forward,unit(offset)) < 0.94f) return false;
+    Vec obstruction;
+    if (missile_contact(launch,unit(offset),distance,time,&obstruction)) return false;
+    Vec intercept = add(offset,mul(target->velocity,distance/(790+ship->speed)));
+    if (missile_contact(launch,unit(intercept),length(intercept),time,&obstruction)) return false;
+    *aim = add(launch,intercept);
+    return true;
 }
 
 static bool advance_dogfight(Ship *ship, float dt, float time)
@@ -2230,6 +2292,11 @@ static bool advance_dogfight(Ship *ship, float dt, float time)
         HostileShot *shot = &ship->hostile_shots[i];
         if (shot->remaining <= 0) continue;
         float step = fminf(dt,shot->remaining);
+        float speed = length(shot->velocity);
+        Vec obstacle;
+        bool blocked = speed*step > 0 &&
+            missile_contact(shot->pos,mul(shot->velocity,1/speed),speed*step,time,&obstacle);
+        if (blocked) step = length(sub(obstacle,shot->pos))/speed;
         Vec shot_motion = mul(shot->velocity,step);
         Vec start = add(sub(shot->pos,ship->pos),ship->frame_motion);
         Vec player_motion = dt > 0 ? mul(ship->frame_motion,step/dt) : (Vec){0};
@@ -2240,6 +2307,8 @@ static bool advance_dogfight(Ship *ship, float dt, float time)
             shot->remaining = 0;
             ship->hit_flash = 0.42f;
             hit = true;
+        } else if (blocked) {
+            shot->remaining = 0;
         } else {
             shot->remaining -= dt;
             shot->pos = add(shot->pos,shot_motion);
@@ -2248,6 +2317,11 @@ static bool advance_dogfight(Ship *ship, float dt, float time)
     if (ship->dead) return false;
 
     Camera player = orientation(ship);
+    float player_speed = fabsf(ship->speed);
+    const float minimum_pursuit_speed = 105;
+    float speed_limit = fmaxf(player_speed,minimum_pursuit_speed);
+    float close_attack = 1-clamp(player_speed/75,0,1);
+    float firing_range = approach(560,185,close_attack);
     Vec player_velocity = dt > 0 ? mul(ship->frame_motion,1/dt) : (Vec){0};
     int available = -1;
     for (int i = 0; i < DOGFIGHT_ENEMY_LIMIT; i++) {
@@ -2259,7 +2333,9 @@ static bool advance_dogfight(Ship *ship, float dt, float time)
             available = i;
             continue;
         }
-        Vec heading = unit(enemy->velocity);
+        Vec heading = enemy->heading;
+        if (dot(heading,heading) < 0.1f) heading = unit(enemy->velocity);
+        if (dot(heading,heading) < 0.1f) heading = unit(offset);
         Vec aim = hostile_fire_solution(offset,player_velocity);
         Vec closing = sub(enemy->velocity,player_velocity);
         float time_to_pass = dot(offset,closing)/fmaxf(dot(closing,closing),1);
@@ -2280,8 +2356,14 @@ static bool advance_dogfight(Ship *ship, float dt, float time)
             enemy->break_time = 0.75f+0.20f*fabsf(sinf(enemy->phase));
         }
         Vec goal = enemy->break_time > 0 ? enemy->break_direction : aim;
+        if (enemy->break_time == 0 && distance > firing_range+15 && distance < 380) {
+            Vec side = unit(cross(player.up,aim));
+            float weave = sinf(time*4.4f+enemy->phase);
+            goal = unit(add(goal,add(mul(side,weave*0.36f*close_attack),
+                                    mul(player.up,0.15f*close_attack*cosf(time*3+enemy->phase)))));
+        }
         // A predicted collision with the player takes priority over terrain routing.
-        if (!collision_course) goal = enemy_course(enemy,heading,goal,time);
+        if (!collision_course) goal = avoidance_course(enemy->pos,45+length(enemy->velocity)*0.45f,heading,goal,time);
         Vec turn = sub(goal,mul(heading,dot(heading,goal)));
         if (dot(turn,turn) < 0.0001f) {
             Vec axis = fabsf(heading.y) < 0.85f ? (Vec){0,1,0} : (Vec){0,0,1};
@@ -2293,10 +2375,14 @@ static bool advance_dogfight(Ship *ship, float dt, float time)
         enemy->bank = approach(enemy->bank,-0.75f*dot(unit(turn),wing_axis)*
                                clamp(angle/fmaxf(dt,0.0001f),0,1),1-expf(-5*dt));
         heading = unit(add(mul(heading,cosf(angle)),mul(unit(turn),sinf(angle))));
-        float target_speed = clamp(fabsf(ship->speed)+distance*0.45f,115,365);
-        float speed = approach(length(enemy->velocity),collision_course ? 100 : target_speed,
+        float cruise = 0.72f+0.12f*sinf(enemy->phase);
+        float pace = approach(cruise,0.98f,clamp((distance-140)/380,0,1));
+        if (enemy->break_time > 0) pace *= 0.75f;
+        if (collision_course) pace = fminf(pace,0.48f);
+        float speed = approach(length(enemy->velocity),speed_limit*pace,
                                1-expf(-(collision_course ? 4.5f : 1.9f)*dt));
-        enemy->velocity = mul(heading,speed);
+        enemy->heading = heading;
+        enemy->velocity = mul(heading,fminf(speed,speed_limit));
         if (!move_enemy(ship,enemy,mul(enemy->velocity,dt),time)) {
             if (ship->dead) return hit;
             available = i;
@@ -2304,7 +2390,7 @@ static bool advance_dogfight(Ship *ship, float dt, float time)
         }
         enemy->cooldown -= dt;
         aim = hostile_fire_solution(sub(ship->pos,enemy->pos),player_velocity);
-        if (enemy->break_time > 0 || enemy->cooldown > 0 || distance > 560 ||
+        if (enemy->break_time > 0 || enemy->cooldown > 0 || distance > firing_range ||
             dot(heading,aim) < 0.985f) continue;
         Vec muzzle = add(enemy->pos,mul(heading,6.6f));
         Vec obstruction;
@@ -2324,7 +2410,9 @@ static bool advance_dogfight(Ship *ship, float dt, float time)
         (encounter_random(ship)-0.25f)*170,370+encounter_random(ship)*160});
     ship->encounter_timer = 0.45f;
     if (!clear_rescue_space(spawn,time,35) || hangar_distance(spawn,NULL) < 20) return hit;
-    ship->enemies[available] = (Enemy){.pos = spawn, .velocity = mul(unit(sub(ship->pos,spawn)),145), .remaining = 1,
+    Vec heading = unit(sub(ship->pos,spawn));
+    ship->enemies[available] = (Enemy){.pos = spawn, .heading = heading,
+        .velocity = mul(heading,speed_limit*0.76f), .remaining = 1,
         .phase = encounter_random(ship)*2*pi, .cooldown = 0.6f};
     ship->encounter_timer = 2.2f+encounter_random(ship)*1.3f;
     return hit;
@@ -2499,7 +2587,7 @@ static void fly(Ship *ship, float steer, float climb, float roll, int throttle, 
     if (brake) ship->speed = copysignf(fmaxf(0,fabsf(ship->speed)-225*dt),ship->speed);
     else if (throttle < 0) ship->speed = fmaxf(-37, ship->speed-75*dt);
     else if (ship->speed > cap) ship->speed = fmaxf(cap,ship->speed-62*dt);
-    else if (throttle > 0) ship->speed = fminf(cap, ship->speed+(boost ? 185 : 72)*dt);
+    else if (throttle > 0) ship->speed = fminf(cap, ship->speed+(boost ? boost_acceleration : 72)*dt);
     // Carry a little momentum through pitch changes without delaying yaw or throttle.
     float lag_weight = clamp(fabsf(ship->speed)/125,0,1);
     float catchup = -expm1f(-9*dt);
@@ -2765,7 +2853,8 @@ static void draw_enemies(Camera cam, const Ship *ship, float time)
         if (enemy->remaining <= 0) continue;
         Vec view = camera_point(cam,enemy->pos);
         if (!world_visible(view,14)) continue;
-        Vec forward = unit(enemy->velocity);
+        Vec forward = ship->dogfight && dot(enemy->heading,enemy->heading) > 0.1f
+            ? enemy->heading : unit(enemy->velocity);
         Vec vertical = fabsf(forward.y) > 0.98f ? (Vec){0,0,1} : (Vec){0,1,0};
         Vec right = unit(cross(vertical,forward));
         Camera pose = {enemy->pos,right,cross(forward,right),forward};
@@ -2788,7 +2877,7 @@ static void draw_enemies(Camera cam, const Ship *ship, float time)
         if (x-radius < 0 || x+radius >= WIDTH || y-radius < 0 || y+radius >= HEIGHT)
             continue;
         if (depth[y*WIDTH+x] > 1/(view.z-14)) continue;
-        uint32_t color = shade(0xbd6559,0.85f+0.12f*sinf(time*4+enemy->phase));
+        uint32_t color = shade(ship->dogfight ? 0xff9f65 : 0xbd6559,0.85f+0.12f*sinf(time*4+enemy->phase));
         rect(x-radius,y-radius,4,1,color);
         rect(x-radius,y-radius,1,4,color);
         rect(x+radius-3,y+radius,4,1,color);
@@ -3188,7 +3277,7 @@ static void advance_chase_motion(ChaseMotion *motion, const Ship *ship,
 {
     float travel = clamp(ship->speed/90,-0.4f,1);
     Vec target = {-steer*travel*2.0f, -climb*travel*1.35f,
-                  clamp(acceleration/185,-0.65f,1)*1.8f};
+                  clamp(acceleration/boost_acceleration,-0.65f,1)*1.8f};
     // Exact critically damped spring step for a constant target over this frame.
     const float frequency = 9;
     float decay = expf(-frequency*dt);
@@ -3753,7 +3842,7 @@ static bool smoke_test(const Audio *audio)
 
     Vec lead = hostile_fire_solution((Vec){0,0,400},(Vec){200,0,0});
     if (fabsf(lead.x*hostile_shot_speed-200) > 0.01f || lead.z < 0.95f) return false;
-    Ship pass = {.dogfight = true, .pos = {0,0,180}, .encounter_timer = 10};
+    Ship pass = {.dogfight = true, .pos = {0,0,180}, .speed = 200, .encounter_timer = 10};
     pass.enemies[0] = (Enemy){.pos = {0,0,270}, .velocity = {0,0,-150}, .remaining = 1};
     advance_dogfight(&pass,0.03f,0);
     if (pass.enemies[0].break_time > 0) return false;
@@ -3766,10 +3855,17 @@ static bool smoke_test(const Audio *audio)
     for (int i = 0; i < 20; i++) advance_dogfight(&pass,0.03f,0.06f+i*0.03f);
     if (pass.dead || pass.enemies[0].remaining <= 0) return false;
 
-    Ship duel = {.dogfight = true, .pos = {0,0,180}, .encounter_timer = 10};
+    Ship stationary = {.dogfight = true, .pos = {0,0,180}, .encounter_timer = 10};
+    stationary.enemies[0] = (Enemy){.pos = {0,0,480}, .heading = {0,0,-1}, .remaining = 1};
+    for (int i = 0; i < 30; i++) advance_dogfight(&stationary,0.03f,i*0.03f);
+    if (stationary.enemies[0].pos.z >= 450 || stationary.hostile_shots[0].remaining > 0)
+        return false;
+
+    Ship duel = {.dogfight = true, .pos = {0,0,180}, .speed = 95, .encounter_timer = 10};
     duel.enemies[0] = (Enemy){.pos = {0,0,400}, .velocity = {0,0,-140}, .remaining = 1};
     advance_dogfight(&duel,0.02f,0);
-    if (duel.enemies[0].pos.z >= 400 || duel.hostile_shots[0].remaining <= 0 ||
+    if (duel.enemies[0].pos.z >= 400 || length(duel.enemies[0].velocity) > 105.001f ||
+        duel.hostile_shots[0].remaining <= 0 ||
         duel.hostile_shots[0].velocity.z >= 0) return false;
     bool clipped = false;
     for (int i = 0; i < 16; i++) clipped |= advance_dogfight(&duel,0.02f,i*0.02f);
@@ -3785,6 +3881,19 @@ static bool smoke_test(const Audio *audio)
     duel.missiles[0] = (Missile){{0,0,10},{0,0,800},0,MISSILE_FLYING};
     if (!advance_missiles(&duel,0.02f,0,(Vec){0,0,220}) ||
         duel.enemies[0].remaining > 0 || duel.shutdowns != 1) return false;
+
+    Ship attack = {.pos = {0,0,200}, .speed = 100};
+    Enemy target_jet = {.pos = {0,0,345}, .remaining = 1};
+    Vec attack_aim;
+    if (autopilot_shot(&attack,&target_jet,0,&attack_aim)) return false;
+    target_jet.pursuit_time = 0.8f;
+    if (!autopilot_shot(&attack,&target_jet,0,&attack_aim)) return false;
+    attack.speed = 0;
+    if (autopilot_shot(&attack,&target_jet,0,&attack_aim)) return false;
+    attack = (Ship){.pos = {-70,0,20}, .speed = 100,
+                    .forward = {1,0,0}, .right = {0,0,-1}};
+    target_jet.pos = (Vec){30,0,20};
+    if (autopilot_shot(&attack,&target_jet,0,&attack_aim)) return false;
 
     const Vec forward_aim = {0,0,3000};
     Ship loadout = {0};
@@ -3932,6 +4041,13 @@ static bool smoke_test(const Audio *audio)
 
     Vec target = bodies[meteorite].planet.center;
     float radius = bodies[meteorite].planet.radius*1.10f+0.58f;
+    Ship covered = {.dogfight = true, .pos = add(target,(Vec){0,0,radius+20}),
+                    .encounter_timer = 10};
+    covered.hostile_shots[0] = (HostileShot){add(target,(Vec){0,0,-radius-10}),
+                                              {0,0,(2*radius+40)/0.03f},1};
+    if (advance_dogfight(&covered,0.03f,2) || covered.hit_flash != 0 ||
+        covered.hostile_shots[0].remaining > 0) return false;
+
     Ship obstacle = {.dead = true};
     obstacle.enemies[0] = (Enemy){.pos = add(target,(Vec){0,0,-radius-24}),
                                 .velocity = {0,0,100}, .remaining = 1};
@@ -4334,7 +4450,10 @@ int main(int argc, char **argv)
         origin = (ChunkCoord){0};
         stream_chunks();
         update_bodies(0);
-        bool return_to_menu = false;
+        bool return_to_menu = false, autopilot = false;
+        float armed_until = -1, pass_time = 0, stunt_time = 0;
+        Vec pass_course = {0};
+        Enemy *locked_enemy = NULL;
         Ship ship = new_flight(dogfight,(uint32_t)SDL_GetPerformanceCounter());
         ChaseMotion chase = {0};
         bool running = true;
@@ -4362,6 +4481,22 @@ int main(int argc, char **argv)
                     if (event.button.button == SDL_BUTTON_RIGHT) reload_missiles(&ship);
                 }
                 if (event.type == SDL_KEYDOWN && !event.key.repeat) {
+                    // when typing 67
+                    if (dogfight) {
+                        SDL_Scancode digit = event.key.keysym.scancode;
+                        if (digit == SDL_SCANCODE_6 || digit == SDL_SCANCODE_KP_6) {
+                            armed_until = time+1.5f;
+                        } else {
+                            if (time <= armed_until &&
+                                (digit == SDL_SCANCODE_7 || digit == SDL_SCANCODE_KP_7))
+                            {
+                                autopilot = !autopilot;
+                                pass_time = stunt_time = 0;
+                                locked_enemy = NULL;
+                            }
+                            armed_until = -1;
+                        }
+                    }
                     if (event.key.keysym.sym == SDLK_ESCAPE) {
                         return_to_menu = true;
                         running = false;
@@ -4376,6 +4511,8 @@ int main(int argc, char **argv)
                         update_title(window,&ship,&audio,time);
                     }
                     if (event.key.keysym.sym == SDLK_r) {
+                        autopilot = false;
+                        locked_enemy = NULL;
                         ship = new_flight(dogfight,(uint32_t)SDL_GetPerformanceCounter());
                         set_dimension(false);
                         origin = (ChunkCoord){0};
@@ -4402,6 +4539,68 @@ int main(int argc, char **argv)
             bool boost = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
             int throttle = (keys[SDL_SCANCODE_UP] || boost)-keys[SDL_SCANCODE_DOWN];
             bool brake = keys[SDL_SCANCODE_SPACE];
+            if (autopilot && !ship.dead && ship.transit <= 0) {
+                Camera pose = orientation(&ship);
+                if (!locked_enemy || locked_enemy->remaining <= 0 ||
+                    length(sub(locked_enemy->pos,ship.pos)) > 900)
+                    locked_enemy = autopilot_enemy(&ship);
+                Enemy *target = locked_enemy;
+                Vec goal = pose.forward;
+                float distance = 0;
+                pass_time = fmaxf(0,pass_time-dt);
+                if (target) {
+                    Vec offset = sub(target->pos,ship.pos);
+                    distance = length(offset);
+                    float nose_on = dot(pose.forward,unit(offset));
+                    float lead = nose_on > 0.6f ? fminf(0.26f,distance/950) : 0;
+                    goal = unit(add(offset,mul(target->velocity,lead)));
+                    if (pass_time == 0 && ship.speed >= 75 && nose_on > 0.62f)
+                        target->pursuit_time += dt;
+                    Vec closing = sub(mul(pose.forward,ship.speed),target->velocity);
+                    float approach_speed = dot(unit(offset),closing);
+                    if (pass_time == 0 && distance < 56 && approach_speed > 65) {
+                        float side = dot(offset,pose.right) > 0 ? -1 : 1;
+                        pass_course = unit(add(pose.forward,add(mul(pose.right,side),mul(pose.up,0.42f))));
+                        pass_time = 0.43f;
+                    }
+                }
+                if (pass_time > 0) goal = pass_course;
+                float lookahead = 45+fabsf(ship.speed)*0.55f;
+                goal = avoidance_course(ship.pos,lookahead,pose.forward,goal,time);
+                float forward = dot(goal,pose.forward);
+                float lateral = dot(goal,pose.right);
+                if (forward < -0.65f && fabsf(lateral) < 0.35f && fabsf(ship.yaw_rate) > 0.2f)
+                    lateral = copysignf(fabsf(lateral),ship.yaw_rate);
+                float yaw = atan2f(lateral,forward);
+                float pitch = asinf(clamp(dot(goal,pose.up),-1,1));
+                steer = clamp(yaw*2.7f-ship.yaw_rate*0.25f,-1,1);
+                climb = clamp(pitch*2.7f-ship.pitch_rate*0.25f,-1,1);
+                roll = clamp(-0.65f*steer-2.5f*atan2f(pose.right.y,pose.up.y)-
+                             0.25f*ship.roll_rate,-1,1);
+                bool clear = enemy_route_clear(ship.pos,pose.forward,lookahead,time);
+                brake = !clear && (ship.speed > 45 ||
+                        !enemy_route_clear(ship.pos,pose.forward,24,time));
+                bool reacquiring = target && pass_time == 0 && forward < 0.55f;
+                if (reacquiring && ship.speed > 115) brake = true;
+                throttle = brake ? 0 : 1;
+                boost = !brake && clear &&
+                        (!target || pass_time > 0 || (forward > 0.84f && distance > 150));
+                if (!target && pass_time == 0 && clear && forward > 0.96f && ship.speed > 130) {
+                    stunt_time += dt;
+                    float beat = fmodf(stunt_time,7.2f);
+                    if (beat < 3.2f) {
+                        roll = 1;
+                        climb = 0.44f;
+                        steer = 0.18f;
+                    } else {
+                        climb = 1;
+                        steer = -0.22f;
+                        roll *= 0.45f;
+                    }
+                } else if (pass_time > 0 && clear) {
+                    roll = clamp(roll+0.65f*steer,-1,1);
+                }
+            }
             bool was_dead = ship.dead;
             bool was_in_transit = ship.transit > 0;
             float previous_speed = ship.speed;
@@ -4422,9 +4621,15 @@ int main(int argc, char **argv)
             focal = HEIGHT*(269.3333f/360)/(1+widening);
             Camera camera = chase_camera(&ship,time,mouse_orbit,elevation,chase.offset);
             if (ship.transit <= 0) {
+                const Enemy *target = autopilot && !ship.dead && locked_enemy &&
+                    locked_enemy->remaining > 0 ? locked_enemy : NULL;
                 Vec aim = crosshair_target(&ship,camera,time);
+                bool auto_fire = target && pass_time == 0 && autopilot_shot(&ship,target,time,&aim);
+                if (autopilot && ship.missiles_used == MISSILE_CAPACITY) reload_missiles(&ship);
                 if (advance_missiles(&ship,dt,time,aim)) audio.missile_hit = AUDIO_RATE/4;
-                if ((fire_pressed || (SDL_GetMouseState(NULL,NULL)&SDL_BUTTON_LMASK)) &&
+                bool wants_fire = autopilot ? auto_fire :
+                    fire_pressed || (SDL_GetMouseState(NULL,NULL)&SDL_BUTTON_LMASK);
+                if (wants_fire &&
                     fire_missile(&ship,aim))
                     audio.missile_launch = AUDIO_RATE/7;
             }
