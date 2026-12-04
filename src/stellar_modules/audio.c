@@ -1,6 +1,25 @@
 #include "internal.h"
 
-static void synthesize(Audio *audio, float out[AUDIO_BLOCK], float thrust)
+typedef struct { float gain, frequency; } EngineTarget;
+
+static EngineTarget enemy_engine_target(const Enemy *enemy, Vec listener, Vec listener_velocity)
+{
+    Vec offset = sub(enemy->pos,listener);
+    float distance = length(offset);
+    if (enemy->remaining <= 0 || distance >= 640) return (EngineTarget){0};
+    float speed = length(enemy->velocity);
+    float radial_speed = dot(sub(enemy->velocity,listener_velocity),unit(offset));
+    const float sound_speed = 520;
+    float doppler = sound_speed/(sound_speed+clamp(radial_speed,-205,300));
+    float load = clamp(speed/310,0,1);
+    float falloff = distance/98;
+    float range_fade = 1-smoothstep((distance-450)/190);
+    return (EngineTarget){(0.13f+0.20f*load)*range_fade/(1+falloff*falloff),
+                          (68+82*load)*doppler};
+}
+
+static void synthesize(Audio *audio, float out[AUDIO_BLOCK], float thrust,
+                       const EngineTarget targets[ENEMY_SLOTS])
 {
     const float effects_gain = 0.45f;
     const float master_gain = 0.60f;
@@ -15,6 +34,27 @@ static void synthesize(Audio *audio, float out[AUDIO_BLOCK], float thrust)
         if (audio->engine_phase >= 2*pi) audio->engine_phase -= 2*pi;
         float effects = audio->engine_level*(0.046f*sinf(audio->engine_phase) +
                         0.017f*sinf(audio->engine_phase*3) + 0.010f*noise);
+
+        audio->exhaust_noise = approach(audio->exhaust_noise,noise,0.12f);
+        float enemies = 0;
+        for (int engine = 0; engine < ENEMY_SLOTS; engine++) {
+            EnemyEngineVoice *voice = &audio->enemy_engines[engine];
+            EngineTarget target = targets[engine];
+            voice->gain = approach(voice->gain,target.gain,0.00055f);
+            if (voice->gain < 0.0001f && target.gain == 0) {
+                *voice = (EnemyEngineVoice){0};
+                continue;
+            }
+            if (target.frequency > 0)
+                voice->frequency = voice->frequency > 0
+                    ? approach(voice->frequency,target.frequency,0.0012f) : target.frequency;
+            voice->phase += 2*pi*voice->frequency/AUDIO_RATE;
+            if (voice->phase >= 2*pi) voice->phase -= 2*pi;
+            float turbine = 0.47f*sinf(voice->phase)+0.23f*sinf(3*voice->phase)+
+                            0.13f*sinf(7*voice->phase)+0.40f*audio->exhaust_noise;
+            enemies += voice->gain*turbine;
+        }
+        effects += enemies/(1+0.9f*fabsf(enemies));
 
         if (audio->impact > 0) {
             float left = (float)audio->impact--/(AUDIO_RATE/2);
@@ -47,12 +87,34 @@ static void synthesize(Audio *audio, float out[AUDIO_BLOCK], float thrust)
     }
 }
 
-void queue_audio(Audio *audio, float thrust)
+void queue_audio(Audio *audio, float thrust, const Ship *ship, float dt)
 {
     if (!audio->device) return;
+    EngineTarget targets[ENEMY_SLOTS] = {0};
+    if (!ship->dead && ship->transit <= 0) {
+        Vec velocity = dt > 0 ? mul(ship->frame_motion,1/dt) : (Vec){0};
+        for (int i = 0; i < ENEMY_SLOTS; i++)
+            targets[i] = enemy_engine_target(&ship->enemies[i],ship->pos,velocity);
+    }
     float block[AUDIO_BLOCK];
     while (SDL_GetQueuedAudioSize(audio->device) < 3*sizeof block) {
-        synthesize(audio,block,thrust);
+        synthesize(audio,block,thrust,targets);
         if (SDL_QueueAudio(audio->device,block,sizeof block) < 0) break;
     }
+}
+
+
+bool engine_audio_smoke_test(void)
+{
+    Enemy jet = {.pos = {0,0,45}, .velocity = {0,0,-140}, .remaining = 1};
+    Vec listener = {0};
+    EngineTarget approaching = enemy_engine_target(&jet,listener,listener);
+    jet.velocity.z = -jet.velocity.z;
+    EngineTarget receding = enemy_engine_target(&jet,listener,listener);
+    jet.pos.z = 350;
+    EngineTarget distant = enemy_engine_target(&jet,listener,listener);
+    jet.pos.z = 650;
+    EngineTarget out_of_range = enemy_engine_target(&jet,listener,listener);
+    return approaching.frequency > receding.frequency && distant.gain > 0 &&
+           approaching.gain > distant.gain && out_of_range.gain == 0;
 }

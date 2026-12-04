@@ -93,11 +93,15 @@ typedef struct { Vec center, half; uint32_t color; } HangarPanel;
 
 enum { AUDIO_RATE = 48000, AUDIO_BLOCK = 512 };
 typedef struct {
+    float phase, gain, frequency;
+} EnemyEngineVoice;
+typedef struct {
     SDL_AudioDeviceID device;
     uint64_t samples;
     float engine_phase, engine_level;
     int impact, restart, missile_launch, missile_hit, rescue, turbulence;
-    float turbulence_noise;
+    float turbulence_noise, exhaust_noise;
+    EnemyEngineVoice enemy_engines[ENEMY_SLOTS];
     uint32_t noise;
 } Audio;
 
@@ -174,7 +178,8 @@ extern size_t body_count;
 extern const HangarPanel hangar_shell[5];
 
 /* Audio */
-void queue_audio(Audio *audio, float thrust);
+void queue_audio(Audio *audio, float thrust, const Ship *ship, float dt);
+bool engine_audio_smoke_test(void);
 
 /* Models */
 Vec model_point(Camera pose, Vec v);

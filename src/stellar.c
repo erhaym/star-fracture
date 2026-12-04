@@ -160,6 +160,7 @@ int main(int argc, char **argv)
                         chase = (ChaseMotion){0};
                         audio.restart = AUDIO_RATE/5;
                         audio.impact = audio.turbulence = 0;
+                        memset(audio.enemy_engines,0,sizeof audio.enemy_engines);
                         audio.missile_launch = audio.missile_hit = 0;
                         audio.rescue = 0;
                     }
@@ -274,7 +275,7 @@ int main(int argc, char **argv)
             }
             float flame = brake ? 0 : boost ? 1.35f :
                 throttle > 0 ? 0.75f : fmaxf(0,ship.speed)/410;
-            queue_audio(&audio,ship.dead ? 0 : flame);
+            queue_audio(&audio,ship.dead ? 0 : flame,&ship,dt);
             draw_frame(&ship,flame,time,camera);
             fps_seconds += frame_seconds;
             fps_frames++;
@@ -300,7 +301,7 @@ int main(int argc, char **argv)
                 next_title = time+0.2f;
             }
             if (test) {
-                result = smoke_test() && quality_smoke_test() ? 0 : 1;
+                result = smoke_test() && quality_smoke_test() && engine_audio_smoke_test() ? 0 : 1;
                 puts(result ? "Smoke test failed" : "Smoke test passed");
                 break;
             }
@@ -309,6 +310,7 @@ int main(int argc, char **argv)
         if (!return_to_menu || test || result) break;
         if (audio.device) SDL_ClearQueuedAudio(audio.device);
         audio.engine_level = 0;
+        memset(audio.enemy_engines,0,sizeof audio.enemy_engines);
         audio.impact = audio.restart = audio.missile_launch = audio.missile_hit = audio.rescue = audio.turbulence = 0;
         SDL_DestroyTexture(texture);
         texture = NULL;
