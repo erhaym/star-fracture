@@ -16,4 +16,4 @@ Pilots look ahead along their current and intended headings. If either route loo
 - One player missile destroys an enemy jet and adds one to the **KILLS** counter.
 - Ramming destroys both jets. An enemy that hits a celestial object or the hangar also explodes.
 
-The pilot update, shot prediction, and collision handling are in [src/stellar.c](../src/stellar.c). Run `make test` to check shot prediction, breakaway behavior, and collision handling.
+The pilot update, shot prediction, and collision handling are in [combat.c](../src/stellar_modules/combat.c). Run `make test` to check shot prediction, breakaway behavior, and collision handling.

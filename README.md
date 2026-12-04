@@ -6,10 +6,7 @@ Star Fracture is written in C. Its software renderer draws the 3D scene, and SDL
 
 Vibe-coded using GPT-6.2-Sol.
 
-## Versions
-
-- **Stellar** is the default edition. Fly a custom spacefighter, rescue drifting astronauts, and take a two-way black hole to a red dimension filled with unusual planets and UFOs. [Stellar guide](docs/stellar.md)
-- **Star Fracture** is the original edition, with procedural planets, derelict ships, enemy encounters, and an F-16.
+Fly a custom spacefighter, rescue drifting astronauts, and take a two-way black hole to a red dimension filled with unusual planets and UFOs. [Stellar guide](docs/stellar.md)
 
 ## Build and run
 
@@ -20,13 +17,11 @@ make
 ./build/stellar
 ```
 
-To play the original, run `make star-fracture` and then `./build/star-fracture`. Use `make all` to build both editions.
+The entry point is `src/stellar.c`. Game modules are in `src/stellar_modules/`, and assets are in `assets/`.
 
-Game sources are in `src/`, and shared assets are in `assets/`.
+## Game modes
 
-## Stellar modes
-
-Choose **Play** to open the mode menu. **Explore** is the original Stellar experience.
+Choose **Play** to open the mode menu. In **Explore**, you can discover planets and rescue astronauts.
 In **Dogfight (Beta)**, white jets with orange accents pursue you. Their shots cause a brief red flash and cockpit rattle on impact.
 One missile hit takes down an enemy and adds to your kill count. See the [Dogfight pilot guide](docs/dogfight-pilots.md) for pursuit tactics and collision rules.
 
@@ -34,11 +29,9 @@ One missile hit takes down an enemy and adds to your kill count. See the [Dogfig
 
 | Input | Action |
 | --- | --- |
-| Z / S | Pitch up / down in Stellar (AZERTY) |
-| W / S | Pitch up / down in the original |
-| Q / D | Yaw left / right using RCS in Stellar |
-| A / E | Roll left / right in Stellar |
-| A / D | Steer left / right in the original |
+| Z / S | Pitch up / down (AZERTY) |
+| Q / D | Yaw left / right using RCS |
+| A / E | Roll left / right |
 | Up / Down | Forward / reverse thrust |
 | Shift | Boost |
 | Space | Brake |
@@ -47,7 +40,7 @@ One missile hit takes down an enemy and adds to your kill count. See the [Dogfig
 | Left click / Right click | Fire missiles / reload |
 | F | Toggle the radio |
 | R | Restart |
-| Esc | Return to welcome screen in Stellar / quit in the original |
+| Esc | Return to the welcome screen |
 
 ## Headless test
 
