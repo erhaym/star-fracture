@@ -38,7 +38,6 @@ One missile hit takes down an enemy and adds to your kill count. See the [Dogfig
 | Mouse | Orbit the camera |
 | C / Tab | Center the camera / toggle cursor capture |
 | Left click / Right click | Fire missiles / reload |
-| F | Toggle the radio |
 | R | Restart |
 | Esc | Return to the welcome screen |
 

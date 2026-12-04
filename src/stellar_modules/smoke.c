@@ -1,6 +1,6 @@
 #include "internal.h"
 
-bool smoke_test(const Audio *audio)
+bool smoke_test(void)
 {
     for (int direction = -1; direction <= 1; direction += 2) {
         Ship loop = {.pitch_rate = direction*max_pitch_rate};
@@ -242,25 +242,6 @@ bool smoke_test(const Audio *audio)
     if (!advance_missiles(&encounter,0.032f,0,forward_aim) || encounter.shutdowns != 1 ||
         encounter.enemies[0].remaining > 0) return false;
 
-    Radio radio = audio->radio;
-    if (!radio.voice || radio.enabled || radio_sample(&radio,0,0.5f) != 0) return false;
-    for (int i = 0; i < RADIO_LINES; i++)
-        if (radio.lengths[i] < RADIO_RATE || radio.lengths[i] >= RADIO_SLOT) return false;
-    radio.enabled = true;
-    radio.next = AUDIO_RATE/4;
-    uint64_t start = radio.next;
-    if (radio_sample(&radio,start-1,0.5f) != 0 ||
-        fabsf(radio_sample(&radio,start,0.5f)) < 0.02f) return false;
-    uint64_t speech = start+RADIO_OPEN;
-    float speech_energy = 0;
-    for (unsigned i = 0; i < AUDIO_RATE/2; i++)
-        speech_energy += fabsf(radio_sample(&radio,speech+i,0));
-    if (speech_energy < 30) return false;
-    uint64_t end = speech+radio.lengths[radio.clip]*RADIO_STEP+RADIO_CLOSE;
-    if (fabsf(radio_sample(&radio,end-RADIO_CLOSE,0.5f)) < 0.02f) return false;
-    if (radio_sample(&radio,end,0.5f) != 0 || radio.next <= end) return false;
-    radio.enabled = false;
-    if (radio_sample(&radio,radio.next,0.5f) != 0) return false;
 
     Camera solar_view = {.forward = unit(sun_direction)};
     solar_view.right = unit(cross((Vec){0,1,0},solar_view.forward));

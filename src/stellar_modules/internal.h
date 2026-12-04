@@ -92,21 +92,6 @@ typedef struct {
 typedef struct { Vec center, half; uint32_t color; } HangarPanel;
 
 enum { AUDIO_RATE = 48000, AUDIO_BLOCK = 512 };
-enum {
-    RADIO_RATE = 12000, RADIO_LINES = 10, RADIO_SLOT = RADIO_RATE*6,
-    RADIO_STEP = AUDIO_RATE/RADIO_RATE, RADIO_OPEN = AUDIO_RATE*13/100,
-    RADIO_CLOSE = AUDIO_RATE*19/100
-};
-typedef struct {
-    Uint8 *voice;
-    unsigned lengths[RADIO_LINES];
-    bool enabled;
-    uint64_t next;
-    uint32_t random;
-    int clip, last_spoken;
-    float previous_noise, gain;
-} Radio;
-
 typedef struct {
     SDL_AudioDeviceID device;
     uint64_t samples;
@@ -114,7 +99,6 @@ typedef struct {
     int impact, restart, missile_launch, missile_hit, rescue, turbulence;
     float turbulence_noise;
     uint32_t noise;
-    Radio radio;
 } Audio;
 
 typedef struct { const char *name; int width, height; } Quality;
@@ -190,8 +174,6 @@ extern size_t body_count;
 extern const HangarPanel hangar_shell[5];
 
 /* Audio */
-bool load_radio(Radio *radio);
-float radio_sample(Radio *radio, uint64_t sample, float noise);
 void queue_audio(Audio *audio, float thrust);
 
 /* Models */
@@ -247,7 +229,7 @@ void draw_red_sky(Camera cam);
 void draw_frame(const Ship *ship, float flame, float time, Camera cam);
 
 /* Smoke */
-bool smoke_test(const Audio *audio);
+bool smoke_test(void);
 
 /* Menu */
 void set_quality(int quality);

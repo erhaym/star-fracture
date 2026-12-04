@@ -1,6 +1,6 @@
 #include "stellar_modules/internal.h"
 
-static void update_title(SDL_Window *window, const Ship *ship, const Audio *audio, float time)
+static void update_title(SDL_Window *window, const Ship *ship, float time)
 {
     if (ship->dead) {
         SDL_SetWindowTitle(window,GAME_TITLE "  |  YOU ARE DEAD  |  Press R to restart");
@@ -26,10 +26,10 @@ static void update_title(SDL_Window *window, const Ship *ship, const Audio *audi
                   length(sub(ship->pos,portal)));
     char title[270];
     snprintf(title,sizeof title,
-             GAME_TITLE "  |  %s%s%s  |  %+.0f u/s  |  %s  |  Z S pitch / Q D yaw / A E roll / Shift boost / R reset / F radio %s",
+             GAME_TITLE "  |  %s%s%s  |  %+.0f u/s  |  %s  |  Z S pitch / Q D yaw / A E roll / Shift boost / R reset",
              ship->dogfight ? "Dogfight (Beta)  |  " : "",
              red_dimension ? "Red dimension" : "Default dimension",navigation,
-             ship->speed,target,audio->radio.enabled ? "on" : "off");
+             ship->speed,target);
     SDL_SetWindowTitle(window,title);
 }
 
@@ -42,8 +42,6 @@ int main(int argc, char **argv)
         return 1;
     }
     Audio audio = {0};
-    if (!load_radio(&audio.radio))
-        fprintf(stderr,"Cockpit radio unavailable: expected radio.wav beside the executable.\n");
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
         SDL_AudioSpec format = {.freq = AUDIO_RATE, .format = AUDIO_F32SYS,
                                 .channels = 1, .samples = AUDIO_BLOCK};
@@ -108,7 +106,7 @@ int main(int argc, char **argv)
         float fps_seconds = 0;
         int fps_frames = 0, fps = 0;
         if (!test) SDL_SetRelativeMouseMode(SDL_TRUE);
-        update_title(window,&ship,&audio,time);
+        update_title(window,&ship,time);
         while (running) {
             bool fire_pressed = false;
             SDL_Event event;
@@ -151,11 +149,6 @@ int main(int argc, char **argv)
                     if (event.key.keysym.sym == SDLK_TAB)
                         SDL_SetRelativeMouseMode(SDL_GetRelativeMouseMode() ? SDL_FALSE : SDL_TRUE);
                     if (event.key.keysym.sym == SDLK_c) mouse_orbit = elevation = 0;
-                    if (event.key.keysym.sym == SDLK_f && audio.radio.voice) {
-                        audio.radio.enabled = !audio.radio.enabled;
-                        if (audio.radio.enabled) audio.radio.next = audio.samples+AUDIO_RATE/4;
-                        update_title(window,&ship,&audio,time);
-                    }
                     if (event.key.keysym.sym == SDLK_r) {
                         autopilot = false;
                         locked_enemy = NULL;
@@ -303,11 +296,11 @@ int main(int argc, char **argv)
                 break;
             }
             if (time >= next_title) {
-                update_title(window,&ship,&audio,time);
+                update_title(window,&ship,time);
                 next_title = time+0.2f;
             }
             if (test) {
-                result = smoke_test(&audio) && quality_smoke_test() ? 0 : 1;
+                result = smoke_test() && quality_smoke_test() ? 0 : 1;
                 puts(result ? "Smoke test failed" : "Smoke test passed");
                 break;
             }
@@ -315,7 +308,6 @@ int main(int argc, char **argv)
         }
         if (!return_to_menu || test || result) break;
         if (audio.device) SDL_ClearQueuedAudio(audio.device);
-        audio.radio.enabled = false;
         audio.engine_level = 0;
         audio.impact = audio.restart = audio.missile_launch = audio.missile_hit = audio.rescue = audio.turbulence = 0;
         SDL_DestroyTexture(texture);
@@ -325,7 +317,6 @@ int main(int argc, char **argv)
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
     if (audio.device) SDL_CloseAudioDevice(audio.device);
-    if (audio.radio.voice) SDL_FreeWAV(audio.radio.voice);
     SDL_Quit();
     return result;
 }
