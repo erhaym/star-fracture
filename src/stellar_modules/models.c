@@ -6,7 +6,7 @@ Vec model_point(Camera pose, Vec v)
                add(mul(pose.up,v.y),mul(pose.forward,v.z))));
 }
 
-static bool hostile_livery;
+static bool hostile_livery, stealth_livery;
 
 static const uint32_t *fighter_paint_map;
 
@@ -60,6 +60,7 @@ static void mesh_face(Camera cam, Vec a, Vec b, Vec c, uint32_t color, const Vec
     float light = 0.24f + 0.70f*diffuse + 0.12f*fabsf(dot(normal,cam.up))
                   + 0.22f*highlight*highlight*diffuse;
     if (hostile_livery) light = fmaxf(light,0.72f);
+    if (stealth_livery) light = fmaxf(light,0.55f);
     if (local) {
         float lighting = light*(0.72f+0.30f*((color >> 16)&255)/255.0f);
         const float levels[] = {lighting,lighting,lighting};
@@ -144,6 +145,7 @@ static FighterVertex fighter_vertex(Camera cam, Camera pose, const FighterSectio
     float light = glass ? 0.30f+0.38f*diffuse+0.45f*rim*rim+0.75f*specular*specular :
                     0.35f+0.69f*diffuse+0.12f*rim+0.25f*specular;
     if (hostile_livery && !glass) light = fmaxf(light,0.72f);
+    if (stealth_livery) light = fmaxf(light,0.52f);
     return (FighterVertex){point,local,light};
 }
 
@@ -171,6 +173,9 @@ static void draw_fighter_curve(Camera cam, Camera pose, const FighterSection *se
                 float patina = 0.97f+0.026f*sinf(section*1.72f+i*0.52f);
                 color = shade(color,section == 10 ? patina*0.88f : patina);
             }
+            if (stealth_livery)
+                color = glass ? (i == 0 || i == sides-1 ? 0x4c5568 : 0x202c40)
+                              : mix_color(0x242a38,0x596074,((color >> 16)&255)/255.0f);
             if (!glass) color = fighter_finish(color);
             float a[] = {rear[i].light,rear[i+1].light,front[i+1].light};
             float b[] = {rear[i].light,front[i+1].light,front[i].light};
@@ -190,19 +195,26 @@ static void draw_fighter_curve(Camera cam, Camera pose, const FighterSection *se
     }
 }
 
+static const FighterSection fighter_hull[] = {
+    {-5.28f,-0.045f,0.65f,0.60f}, {-4.68f,-0.025f,0.73f,0.64f},
+    {-3.65f,-0.025f,0.98f,0.59f}, {-2.15f,-0.03f,1.11f,0.60f},
+    {-0.42f,0,1.14f,0.63f}, {0.72f,0.02f,0.98f,0.63f},
+    {1.86f,0.06f,0.74f,0.56f}, {2.79f,0.06f,0.63f,0.48f},
+    {3.47f,0.04f,0.54f,0.41f}, {3.93f,0,0.46f,0.34f},
+    {4.43f,-0.043f,0.43f,0.219f}, {4.93f,-0.084f,0.30f,0.132f},
+    {5.36f,-0.11f,0.19f,0.069f}, {5.65f,-0.125f,0.09f,0.031f},
+    {5.79f,-0.13f,0,0}
+};
+
+static const FighterSection delta_hull[] = {
+    {-5.20f,-0.06f,1.42f,0.38f},{-3.85f,-0.04f,1.68f,0.50f},
+    {-1.35f,0,1.43f,0.55f},{0.58f,0.02f,1.14f,0.43f},
+    {2.35f,0.03f,0.78f,0.30f},{4.25f,0.01f,0.36f,0.15f},{5.97f,0,0,0}
+};
+
 static void draw_fighter_fuselage(Camera cam, Camera pose)
 {
-    static const FighterSection sections[] = {
-        {-5.28f,-0.045f,0.65f,0.60f}, {-4.68f,-0.025f,0.73f,0.64f},
-        {-3.65f,-0.025f,0.98f,0.59f}, {-2.15f,-0.03f,1.11f,0.60f},
-        {-0.42f,0,1.14f,0.63f}, {0.72f,0.02f,0.98f,0.63f},
-        {1.86f,0.06f,0.74f,0.56f}, {2.79f,0.06f,0.63f,0.48f},
-        {3.47f,0.04f,0.54f,0.41f}, {3.93f,0,0.46f,0.34f},
-        {4.43f,-0.043f,0.43f,0.219f}, {4.93f,-0.084f,0.30f,0.132f},
-        {5.36f,-0.11f,0.19f,0.069f}, {5.65f,-0.125f,0.09f,0.031f},
-        {5.79f,-0.13f,0,0}
-    };
-    draw_fighter_curve(cam,pose,sections,sizeof sections/sizeof sections[0],false);
+    draw_fighter_curve(cam,pose,fighter_hull,sizeof fighter_hull/sizeof fighter_hull[0],false);
 }
 
 static void draw_fighter_canopy(Camera cam, Camera pose)
@@ -404,34 +416,69 @@ static void draw_spacefighter_wing(Camera cam, Camera pose, int side, float bank
     }
 }
 
-static Vec rcs_ring(Vec port, Vec axis, float offset, float radius, float angle)
+typedef struct {
+    Vec center, axis;
+    float cross_radius, length, edge_slope;
+    const FighterSection *hull;
+    size_t sections;
+} RcsPort;
+
+static Vec rcs_surface(RcsPort port, float across, float along)
 {
-    float radial = radius*cosf(angle);
-    return add(add(port,mul(axis,offset)),
-               (Vec){radial*fabsf(axis.y),radial*fabsf(axis.x),radius*sinf(angle)});
+    Vec p = {port.center.x+across*fabsf(port.axis.y),
+             port.center.y+across*fabsf(port.axis.x),port.center.z+along};
+    if (port.hull) {
+        size_t segment = 1;
+        while (segment+1 < port.sections && port.hull[segment].z < p.z) segment++;
+        FighterSection rear = port.hull[segment-1], front = port.hull[segment];
+        float t = clamp((p.z-rear.z)/(front.z-rear.z),0,1);
+        float middle = approach(rear.y,front.y,t);
+        float width = approach(rear.width,front.width,t);
+        float height = approach(rear.height,front.height,t);
+        if (port.axis.x != 0) {
+            float y = (p.y-middle)/height;
+            p.x = port.axis.x*width*sqrtf(fmaxf(0,1-y*y));
+        } else {
+            float x = p.x/width;
+            p.y = middle+port.axis.y*height*sqrtf(fmaxf(0,1-x*x));
+        }
+    } else {
+        p = add(p,mul(port.axis,port.edge_slope*along));
+    }
+    // A tiny decal offset keeps the dark aperture above the airframe's depth.
+    return add(p,mul(port.axis,0.008f));
 }
 
-static void draw_rcs_nozzle(Camera cam, Camera pose, Vec port, Vec axis,
-                            float thrust, bool commanded, float time)
+static Vec rcs_rim(RcsPort port, float scale, float angle)
+{
+    return rcs_surface(port,port.cross_radius*scale*cosf(angle),port.length*scale*sinf(angle));
+}
+
+static void draw_rcs_port(Camera cam, Camera pose, RcsPort port,
+                          float thrust, bool commanded, float time)
 {
     bool firing = thrust > 0.03f;
-    Vec chamber = model_point(pose,add(port,mul(axis,0.10f)));
-    float plume = 0.30f+thrust*(0.55f+0.09f*sinf(time*53+port.z));
-    Vec tip = model_point(pose,add(port,mul(axis,plume)));
-    uint32_t core = firing ? mix_color(0x272b30,0xffffff,thrust) : 0xff191f27;
-    for (int face = 0; face < 8; face++) {
-        float a = face*pi/4, b = (face+1)*pi/4;
-        Vec rim_a = rcs_ring(port,axis,0.24f,0.16f,a);
-        Vec rim_b = rcs_ring(port,axis,0.24f,0.16f,b);
-        Vec mouth_a = rcs_ring(port,axis,0.24f,0.11f,a);
-        Vec mouth_b = rcs_ring(port,axis,0.24f,0.11f,b);
-        aircraft_quad(cam,pose,rcs_ring(port,axis,-0.18f,0.20f,a),
-                      rcs_ring(port,axis,-0.18f,0.20f,b),rim_b,rim_a,0x899aa3);
-        aircraft_quad(cam,pose,rim_a,rim_b,mouth_b,mouth_a,0xd3dad8);
-        Vec outer_a = model_point(pose,mouth_a), outer_b = model_point(pose,mouth_b);
-        triangle(cam,outer_a,outer_b,chamber,core);
+    Vec aperture = model_point(pose,rcs_surface(port,0,0));
+    Vec exhaust = sub(model_point(pose,port.axis),pose.eye);
+    bool visible = dot(sub(cam.eye,aperture),exhaust) > 0;
+    if (!visible && (!firing || !commanded)) return;
+    float plume = 0.20f+thrust*(0.62f+0.07f*sinf(time*53+port.center.z));
+    Vec tip = add(aperture,mul(exhaust,plume));
+    uint32_t core = firing ? mix_color(0x0b121a,0xd4e7f2,thrust*0.86f) : 0xff0b121a;
+    for (int face = 0; face < 10; face++) {
+        float a = face*pi/5, b = (face+1)*pi/5;
+        Vec rim_a = model_point(pose,rcs_rim(port,1,a));
+        Vec rim_b = model_point(pose,rcs_rim(port,1,b));
+        Vec mouth_a = model_point(pose,rcs_rim(port,0.70f,a));
+        Vec mouth_b = model_point(pose,rcs_rim(port,0.70f,b));
+        if (visible) {
+            uint32_t edge = face < 5 ? 0xff3d4651 : 0xff242e39;
+            triangle(cam,rim_a,rim_b,mouth_b,edge);
+            triangle(cam,rim_a,mouth_b,mouth_a,edge);
+            triangle(cam,mouth_a,mouth_b,aperture,core);
+        }
         if (firing && commanded)
-            triangle(cam,outer_a,outer_b,tip,face%2 ? 0xffe6e9ed : 0xffffffff);
+            triangle(cam,mouth_a,mouth_b,tip,face%2 ? 0xffe6e9ed : 0xffffffff);
     }
 }
 
@@ -439,21 +486,31 @@ static void draw_rcs(Camera cam, Camera pose, const Ship *ship, float time)
 {
     float yaw = ship ? ship->yaw_thrust : 0;
     float pitch = ship ? ship->pitch_thrust : 0;
-    const Vec yaw_ports[] = {{0.93f,0.17f,2.77f},{3.66f,0.26f,-1.89f}};
+    const FighterSection *hull = stealth_livery ? delta_hull : fighter_hull;
+    size_t sections = stealth_livery ? sizeof delta_hull/sizeof delta_hull[0] :
+                                       sizeof fighter_hull/sizeof fighter_hull[0];
     for (int side = -1; side <= 1; side += 2) {
-        for (int i = 0; i < 2; i++) {
-            Vec port = yaw_ports[i];
-            port.x *= side;
-            draw_rcs_nozzle(cam,pose,port,(Vec){side,0,0},
-                            fmaxf(0,side*(i == 0 ? -yaw : yaw)),ship && ship->yaw_commanded,time);
+        Vec lateral = {side,0,0};
+        RcsPort nose_yaw = {{0,0.06f,2.95f},lateral,0.091f,0.20f,0,hull,sections};
+        draw_rcs_port(cam,pose,nose_yaw,fmaxf(0,-side*yaw),ship && ship->yaw_commanded,time);
+        // Place the sideways slots directly in the swept outer wing edge.
+        RcsPort wing_yaw = {{side*(stealth_livery ? 4.68f : 4.44f),
+                             stealth_livery ? 0.02f : 0.04f,stealth_livery ? -3.64f : -1.45f},
+                            lateral,0.051f,0.20f,stealth_livery ? 0.40f : 0.158f,NULL,0};
+        draw_rcs_port(cam,pose,wing_yaw,fmaxf(0,side*yaw),ship && ship->yaw_commanded,time);
+
+        Vec vertical = {0,side,0};
+        RcsPort nose_pitch = {{0,0,stealth_livery ? 4.70f : 4.19f},vertical,
+                              0.12f,0.19f,0,hull,sections};
+        draw_rcs_port(cam,pose,nose_pitch,fmaxf(0,-side*pitch),ship && ship->pitch_commanded,time);
+        float wing_y = stealth_livery ? 0.02f+side*0.095f : 0.069f+side*0.070f;
+        for (int wing = -1; wing <= 1; wing += 2) {
+            RcsPort wing_pitch = {{wing*(stealth_livery ? 3.48f : 2.15f),wing_y,
+                                  stealth_livery ? -2.0f : -1.7f},
+                                 vertical,0.12f,0.20f,0,NULL,0};
+            draw_rcs_port(cam,pose,wing_pitch,0.5f*fmaxf(0,side*pitch),
+                          ship && ship->pitch_commanded,time);
         }
-        // Split the rear pitch thrust symmetrically so it produces no roll.
-        Vec axis = {0,side,0};
-        draw_rcs_nozzle(cam,pose,(Vec){0,0.10f+side*0.27f,3.54f},axis,
-                        fmaxf(0,-side*pitch),ship && ship->pitch_commanded,time);
-        for (int wing = -1; wing <= 1; wing += 2)
-            draw_rcs_nozzle(cam,pose,(Vec){wing*3.18f,0.08f+side*0.14f,-2.05f},axis,
-                            0.5f*fmaxf(0,side*pitch),ship && ship->pitch_commanded,time);
     }
 }
 
@@ -478,11 +535,75 @@ void draw_spacefighter(Camera cam, Camera pose, float bank, float flame, float t
     draw_fighter(cam,pose,bank,flame,time,NULL);
 }
 
+static void draw_delta_exhaust(Camera cam, Camera pose, float x, float flame, float time)
+{
+    Vec base[] = {{x-0.64f,0.13f,-4.76f},{x+0.64f,0.13f,-4.76f},
+                  {x+0.62f,-0.36f,-4.76f},{x-0.62f,-0.36f,-4.76f}};
+    Vec lip[] = {{x-0.51f,0.07f,-5.61f},{x+0.51f,0.07f,-5.61f},
+                 {x+0.47f,-0.26f,-5.61f},{x-0.47f,-0.26f,-5.61f}};
+    for (int i = 0; i < 4; i++) {
+        int next = (i+1)%4;
+        aircraft_quad(cam,pose,base[i],base[next],lip[next],lip[i],i%2 ? 0x41495a : 0x62697b);
+    }
+    aircraft_emissive(cam,pose,lip[0],lip[1],lip[2],lip[3],
+                      flame > 0.04f ? 0xffaad8ff : 0xff111927);
+    if (flame <= 0.04f) return;
+    Vec tip = model_point(pose,(Vec){x,-0.10f,-5.61f-flame*(1.9f+0.22f*sinf(time*72+x))});
+    for (int i = 0; i < 4; i++)
+        triangle(cam,model_point(pose,lip[i]),model_point(pose,lip[(i+1)%4]),tip,
+                 i%2 ? 0xff4b93cc : 0xff7ac2ef);
+    fighter_exhaust_glow(cam,model_point(pose,(Vec){x,-0.10f,-5.70f}),flame);
+}
+
+static void draw_stealth_delta(Camera cam, Camera pose, float flame, float time, const Ship *ship)
+{
+    static const FighterSection canopy[] = {
+        {0.26f,0.36f,0.09f,0.015f},{0.99f,0.39f,0.53f,0.21f},
+        {2.48f,0.31f,0.42f,0.28f},{3.74f,0.19f,0.22f,0.10f},{4.45f,0.13f,0,0}
+    };
+    draw_fighter_curve(cam,pose,delta_hull,sizeof delta_hull/sizeof delta_hull[0],false);
+    draw_fighter_curve(cam,pose,canopy,sizeof canopy/sizeof canopy[0],true);
+    for (int side = -1; side <= 1; side += 2) {
+        const Vec wing[] = {
+            {side*0.68f,0.02f,2.50f},{side*4.86f,0.02f,-3.18f},
+            {side*4.38f,0.02f,-4.38f},{side*1.41f,0.02f,-4.98f}
+        };
+        const Vec control[] = {
+            {side*4.30f,0.02f,-4.04f},{side*1.50f,0.02f,-4.67f},
+            {side*1.48f,0.02f+ship->elevator*0.30f,-5.10f},
+            {side*4.14f,0.02f+ship->aileron*side*0.2f,-4.68f}
+        };
+        const Vec root[] = {
+            {side*0.57f,0.39f,1.52f},{side*3.48f,0.12f,-2.61f},
+            {side*3.36f,0.12f,-3.58f},{side*0.94f,0.44f,-4.05f}
+        };
+        aircraft_panel(cam,pose,wing,(Vec){0,0.095f,0},0x363c4d);
+        aircraft_panel(cam,pose,control,(Vec){0,0.065f,0},0x484f61);
+        aircraft_quad(cam,pose,root[0],root[1],root[2],root[3],0x51586b);
+        for (int i = 0; i < 3; i++) {
+            float x = side*(2.67f+i*0.35f), z = -2.25f-i*0.48f;
+            aircraft_quad(cam,pose,(Vec){x,0.118f,z},(Vec){x+side*0.25f,0.118f,z-0.10f},
+                          (Vec){x+side*0.24f,0.118f,z-0.17f},(Vec){x,0.118f,z-0.08f},0x20283a);
+        }
+        aircraft_emissive(cam,pose,(Vec){side*3.7f,0.119f,-3.45f},
+            (Vec){side*4.23f,0.119f,-3.56f},(Vec){side*4.17f,0.119f,-3.72f},
+            (Vec){side*3.64f,0.119f,-3.61f},0xff9a454c);
+        draw_delta_exhaust(cam,pose,side*0.75f,flame,time);
+    }
+    draw_rcs(cam,pose,ship,time);
+}
+
 void draw_player_jet(Camera cam, Camera pose, float flame, float time, const Ship *ship)
 {
-    fighter_paint_map = camo_paint(ship->jet_preset);
-    draw_fighter(cam,pose,ship->aileron,flame,time,ship);
-    fighter_paint_map = NULL;
+    if (ship->jet_preset == JET_STEALTH_DELTA) {
+        stealth_livery = true;
+        draw_stealth_delta(cam,pose,flame,time,ship);
+        stealth_livery = false;
+    } else {
+        fighter_paint_map = camo_paint(ship->jet_preset);
+        draw_fighter(cam,pose,ship->aileron,flame,time,ship);
+        fighter_paint_map = NULL;
+    }
 }
 
 static void draw_box(Camera cam, Vec center, Vec x, Vec y, Vec z, uint32_t color)

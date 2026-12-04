@@ -40,7 +40,7 @@ static const SDL_Rect customize_back = {496*MENU_SCALE,306*MENU_SCALE,103*MENU_S
 
 static SDL_Rect preset_button(int preset)
 {
-    return (SDL_Rect){378*MENU_SCALE,(114+preset*45)*MENU_SCALE,221*MENU_SCALE,30*MENU_SCALE};
+    return (SDL_Rect){378*MENU_SCALE,(94+preset*43)*MENU_SCALE,221*MENU_SCALE,30*MENU_SCALE};
 }
 
 static void menu_label(SDL_Rect box, int y, int size, const char *text, uint32_t color)
@@ -151,7 +151,7 @@ static void draw_menu_title(float time)
 static void draw_customize(SDL_Point mouse, float time, JetPreset draft, bool save_failed)
 {
     static const char *names[JET_PRESET_COUNT] = {
-        "MARBLE","LIGHT CAMO","DARK CAMO"
+        "MARBLE","LIGHT CAMO","DARK CAMO","STEALTH DELTA"
     };
     SDL_Rect preview = {41*MENU_SCALE,69*MENU_SCALE,313*MENU_SCALE,210*MENU_SCALE};
     center_text(23*MENU_SCALE,3*MENU_SCALE,"SPACEJET SKIN",0xff80ff9e);
@@ -397,7 +397,7 @@ bool quality_smoke_test(void)
     SDL_Event pending;
     while (SDL_PollEvent(&pending)) {}
     const SDL_Rect buttons[] = {resolution_button,quality_button(1),mode_back,
-                                customize_button,preset_button(JET_DARK_CAMO),
+                                customize_button,preset_button(JET_STEALTH_DELTA),
                                 customize_save,play_button,mode_buttons[0]};
     for (size_t i = 0; i < sizeof buttons/sizeof buttons[0]; i++) {
         SDL_Event click = {.button = {.type = SDL_MOUSEBUTTONUP, .button = SDL_BUTTON_LEFT,
@@ -408,7 +408,7 @@ bool quality_smoke_test(void)
     JetPreset preset = JET_MARBLE;
     bool dogfight = true;
     if (launch_menu(NULL,NULL,DEFAULT_QUALITY,&dogfight,&audio,&preset,NULL) != 1 ||
-        preset != JET_DARK_CAMO || dogfight) return false;
+        preset != JET_STEALTH_DELTA || dogfight) return false;
     for (int pass = 0; pass < 2; pass++) {
         draw_launch_menu(DEFAULT_QUALITY,mouse,pass*3+0.95f,-1,-1,false,false,WELCOME_PLAY);
         int flyby_pixels = 0;

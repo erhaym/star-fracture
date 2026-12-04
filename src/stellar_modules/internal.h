@@ -20,7 +20,7 @@ typedef struct { Vec offset, velocity; } ChaseMotion;
 typedef struct { float x, y, inv_z; } Screen;
 typedef struct { Vec center; float radius; const char *name; uint32_t colors[4]; } Planet;
 typedef enum {
-    JET_MARBLE, JET_LIGHT_CAMO, JET_DARK_CAMO, JET_PRESET_COUNT
+    JET_MARBLE, JET_LIGHT_CAMO, JET_DARK_CAMO, JET_STEALTH_DELTA, JET_PRESET_COUNT
 } JetPreset;
 
 enum { SPEED_SAMPLES = 32 };
