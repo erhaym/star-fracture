@@ -145,8 +145,10 @@ void fly(Ship *ship, float steer, float climb, float roll, int throttle, bool bo
                 bool brake, float dt, float time);
 void advance_chase_motion(ChaseMotion *motion, const Ship *ship,
                                  float steer, float climb, float acceleration, float dt);
+extern const float chase_zoom_default, chase_zoom_min, chase_zoom_max;
+float adjust_chase_zoom(float distance, float scroll);
 Camera chase_camera(const Ship *ship, float time, float orbit, float elevation,
-                           Vec motion);
+                    float zoom, Vec motion);
 Camera flight_camera(const Ship *ship, float time, float orbit, float elevation);
 Vec crosshair_target(const Ship *ship, Camera cam, float time);
 extern const float pi;

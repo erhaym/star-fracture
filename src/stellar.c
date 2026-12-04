@@ -103,6 +103,7 @@ int main(int argc, char **argv)
         bool running = true;
         Uint64 previous = SDL_GetPerformanceCounter();
         float time = 0, next_title = 0, mouse_orbit = 0, elevation = 0;
+        float zoom = chase_zoom_default, zoom_target = chase_zoom_default;
         float fps_seconds = 0;
         int fps_frames = 0, fps = 0;
         if (!test) SDL_SetRelativeMouseMode(SDL_TRUE);
@@ -118,6 +119,14 @@ int main(int argc, char **argv)
                 if (event.type == SDL_MOUSEMOTION && SDL_GetRelativeMouseMode()) {
                     mouse_orbit = remainderf(mouse_orbit-event.motion.xrel*0.006f,2*pi);
                     elevation = clamp(elevation+event.motion.yrel*0.005f,-1.566f,0.934f);
+                }
+                if (event.type == SDL_MOUSEWHEEL) {
+                    float scroll = event.wheel.y;
+#if SDL_VERSION_ATLEAST(2,0,18)
+                    scroll = event.wheel.preciseY;
+#endif
+                    if (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) scroll = -scroll;
+                    zoom_target = adjust_chase_zoom(zoom_target,scroll);
                 }
                 if (event.type == SDL_MOUSEBUTTONDOWN) {
                     if (!SDL_GetRelativeMouseMode()) SDL_SetRelativeMouseMode(SDL_TRUE);
@@ -148,7 +157,10 @@ int main(int argc, char **argv)
                     }
                     if (event.key.keysym.sym == SDLK_TAB)
                         SDL_SetRelativeMouseMode(SDL_GetRelativeMouseMode() ? SDL_FALSE : SDL_TRUE);
-                    if (event.key.keysym.sym == SDLK_c) mouse_orbit = elevation = 0;
+                    if (event.key.keysym.sym == SDLK_c) {
+                        mouse_orbit = elevation = 0;
+                        zoom_target = chase_zoom_default;
+                    }
                     if (event.key.keysym.sym == SDLK_r) {
                         autopilot = false;
                         locked_enemy = NULL;
@@ -259,7 +271,8 @@ int main(int argc, char **argv)
             }
             float widening = 0.045f*clamp(chase.offset.z/1.8f,0,1);
             focal = HEIGHT*(269.3333f/360)/(1+widening);
-            Camera camera = chase_camera(&ship,time,mouse_orbit,elevation,chase.offset);
+            zoom = approach(zoom,zoom_target,1-expf(-14*dt));
+            Camera camera = chase_camera(&ship,time,mouse_orbit,elevation,zoom,chase.offset);
             if (ship.transit <= 0) {
                 const Enemy *target = autopilot && !ship.dead && locked_enemy &&
                     locked_enemy->remaining > 0 ? locked_enemy : NULL;

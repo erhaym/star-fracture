@@ -2,6 +2,15 @@
 
 bool smoke_test(void)
 {
+    Ship zoom_ship = {0};
+    float close = adjust_chase_zoom(chase_zoom_default,1000);
+    float far = adjust_chase_zoom(chase_zoom_default,-1000);
+    Camera close_view = chase_camera(&zoom_ship,0,0.5f,0.3f,close,(Vec){-2,1,-1.8f});
+    Camera far_view = chase_camera(&zoom_ship,0,0,0,far,(Vec){2,1,1.8f});
+    if (close != chase_zoom_min || far != chase_zoom_max ||
+        length(close_view.eye) < chase_zoom_min-0.01f ||
+        fabsf(length(far_view.eye)-chase_zoom_max) > 0.01f) return false;
+
     for (int direction = -1; direction <= 1; direction += 2) {
         Ship loop = {.pitch_rate = direction*max_pitch_rate};
         const float step = 2*pi/(max_pitch_rate*240);

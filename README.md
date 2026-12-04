@@ -36,7 +36,8 @@ One missile hit takes down an enemy and adds to your kill count. See the [Dogfig
 | Shift | Boost |
 | Space | Brake |
 | Mouse | Orbit the camera |
-| C / Tab | Center the camera / toggle cursor capture |
+| Scroll wheel | Move the chase camera closer / farther away |
+| C / Tab | Reset the camera view / toggle cursor capture |
 | Left click / Right click | Fire missiles / reload |
 | R | Restart |
 | Esc | Return to the welcome screen |

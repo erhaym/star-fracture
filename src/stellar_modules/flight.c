@@ -200,30 +200,54 @@ void advance_chase_motion(ChaseMotion *motion, const Ship *ship,
     motion->velocity = mul(sub(motion->velocity,mul(slope,frequency*dt)),decay);
 }
 
+const float chase_zoom_default = 18.5f, chase_zoom_min = 11.0f, chase_zoom_max = 34.0f;
+
+float adjust_chase_zoom(float distance, float scroll)
+{
+    return clamp(distance-scroll*2.0f,chase_zoom_min,chase_zoom_max);
+}
+
+static bool camera_clear(Vec eye, float time)
+{
+    if (hangar_distance(eye,NULL) < 2) return false;
+    for (size_t i = 0; i < body_count; i++)
+        if (body_distance(&bodies[i],eye,time) < 2) return false;
+    return true;
+}
+
 Camera chase_camera(const Ship *ship, float time, float orbit, float elevation,
-                           Vec motion)
+                    float zoom, Vec motion)
 {
     Camera pose = orientation(ship);
     Camera cam = pose;
     float angle = clamp(0.316f+elevation,-1.25f,1.25f);
-    float chase_distance = 18.5f+motion.z;
+    float chase_distance = clamp(zoom,chase_zoom_min,chase_zoom_max)+motion.z;
     float horizontal = chase_distance*cosf(angle);
     Vec around = add(mul(pose.forward,-horizontal*cosf(orbit)),
                      mul(pose.right,horizontal*sinf(orbit)));
     Vec camera_offset = add(around,mul(pose.up,chase_distance*sinf(angle)));
     camera_offset = add(camera_offset,add(mul(pose.right,motion.x),mul(pose.up,motion.y)));
-    Vec desired = add(cam.eye,camera_offset);
-    while (hangar_distance(desired,NULL) < 2 && length(camera_offset) > 0.01f) {
-        camera_offset = mul(camera_offset,0.5f);
-        desired = add(cam.eye,camera_offset);
+    Vec direction = unit(camera_offset);
+    float radius = clamp(length(camera_offset),chase_zoom_min,chase_zoom_max);
+    cam.eye = add(pose.eye,mul(direction,radius));
+    while (radius > chase_zoom_min && !camera_clear(cam.eye,time)) {
+        radius = fmaxf(chase_zoom_min,radius*0.5f);
+        cam.eye = add(pose.eye,mul(direction,radius));
     }
-    for (size_t i = 0; i < body_count; i++) {
-        while (body_distance(&bodies[i],desired,time) < 2 && length(camera_offset) > 0.01f) {
-            camera_offset = mul(camera_offset,0.5f);
-            desired = add(cam.eye,camera_offset);
+    if (radius == chase_zoom_min && !camera_clear(cam.eye,time)) {
+        const Vec alternatives[] = {pose.right,mul(pose.right,-1),pose.up,mul(pose.up,-1),
+                                    pose.forward,mul(pose.forward,-1)};
+        float alignment = -2;
+        for (size_t i = 0; i < sizeof alternatives/sizeof alternatives[0]; i++) {
+            Vec offset = unit(add(direction,mul(alternatives[i],1.4f)));
+            Vec eye = add(pose.eye,mul(offset,radius));
+            float score = dot(offset,direction);
+            if (score > alignment && camera_clear(eye,time)) {
+                cam.eye = eye;
+                alignment = score;
+            }
         }
     }
-    cam.eye = desired;
     Vec focus = add(pose.eye,add(mul(pose.forward,2.0f),mul(pose.up,3.8f)));
     cam.forward = unit(sub(focus,cam.eye));
     Vec camera_up = add(pose.up,mul(pose.right,motion.x*0.026f));
@@ -234,7 +258,7 @@ Camera chase_camera(const Ship *ship, float time, float orbit, float elevation,
 
 Camera flight_camera(const Ship *ship, float time, float orbit, float elevation)
 {
-    return chase_camera(ship,time,orbit,elevation,(Vec){0});
+    return chase_camera(ship,time,orbit,elevation,chase_zoom_default,(Vec){0});
 }
 
 Vec crosshair_target(const Ship *ship, Camera cam, float time)
